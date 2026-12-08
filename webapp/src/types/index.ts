@@ -9,9 +9,13 @@ export interface Product {
   sizes: string[];
   colors: string[];
   weight_grams?: number | null;
+  dimensions?: string | null;
+  capacity_ml?: number | null;
+  pieces?: number | null;
   in_stock: boolean;
   is_new: boolean;
   is_hit: boolean;
+  is_draft?: boolean;
   views: number;
   created_at: string;
   formatted_price: string;

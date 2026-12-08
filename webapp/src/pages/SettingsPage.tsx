@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { Globe, Sparkles, Send, ExternalLink, Shield, Package, Heart, Gift, Copy, Check, Share2 } from 'lucide-react';
+import { ChevronRight, ExternalLink, Globe, Sparkles, Shield, Heart, Gift, Copy, Check, Share2, MessageCircle, Smartphone } from 'lucide-react';
 import { ShopSettings, ReferralStats } from '../types';
 import { Language, Translations } from '../i18n';
-import { openTelegramLink, haptic, copyTextToClipboard } from '../utils/telegram';
+import { addToHomeScreen, openTelegramLink, haptic, copyTextToClipboard } from '../utils/telegram';
 import { formatPrice } from '../utils/format';
 
 interface SettingsPageProps {
@@ -13,6 +13,10 @@ interface SettingsPageProps {
   onTogglePetals: () => void;
   reducedMotion: boolean;
   onToggleReducedMotion: () => void;
+  customerName?: string;
+  onOpenContest: () => void;
+  onOpenReviews: () => void;
+  onOpenAdmin?: () => void;
   t: Translations;
   initData?: string;
 }
@@ -25,6 +29,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onTogglePetals,
   reducedMotion,
   onToggleReducedMotion,
+  customerName,
+  onOpenContest,
+  onOpenReviews,
+  onOpenAdmin,
   t,
   initData,
 }) => {
@@ -49,14 +57,38 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     { code: 'en', label: 'English', flag: '🇬🇧' },
   ];
 
+  const profileActions = [
+    { label: t.contest, icon: Gift, onClick: onOpenContest },
+    { label: t.reviews, icon: MessageCircle, onClick: onOpenReviews },
+    { label: t.installApp, icon: Smartphone, onClick: addToHomeScreen },
+    ...(onOpenAdmin ? [{ label: t.adminPanel, icon: Shield, onClick: onOpenAdmin }] : []),
+  ];
+
   return (
-    <div className="pb-32 px-4 max-w-md mx-auto">
-      <div className="py-3">
-        <h2 className="text-lg font-black text-sakura-plum dark:text-white flex items-center gap-2">
-          <span>⚙️</span>
-          <span>{t.settings}</span>
-        </h2>
+    <div className="mx-auto max-w-md px-4 pb-[calc(var(--shop-nav-height)+24px)]">
+      <div className="pb-3 pt-4">
+        <h2 className="font-logo text-3xl font-bold leading-tight text-shop-ink dark:text-sakura-blush">{t.profile}</h2>
+        {customerName && <p className="text-sm font-semibold text-shop-muted dark:text-sakura-blush/75">{customerName}</p>}
       </div>
+
+      <ul className="mb-4 divide-y divide-shop-line rounded-[18px] border border-shop-line bg-white dark:divide-white/10 dark:border-white/10 dark:bg-sakura-darkcard">
+        {profileActions.map(({ label, icon: Icon, onClick }) => (
+          <li key={label}>
+            <button
+              type="button"
+              onClick={() => {
+                haptic.selection();
+                onClick();
+              }}
+              className="flex min-h-12 w-full items-center gap-3 rounded-[18px] px-3.5 text-left text-sm font-bold text-shop-ink hover:bg-shop-paper dark:text-sakura-blush dark:hover:bg-sakura-darkcardsoft"
+            >
+              <Icon className="h-[18px] w-[18px] text-shop-rose dark:text-sakura-pink" aria-hidden="true" />
+              {label}
+              <ChevronRight className="ml-auto h-4 w-4 text-shop-muted dark:text-sakura-blush/65" aria-hidden="true" />
+            </button>
+          </li>
+        ))}
+      </ul>
 
       {/* 20% Referral Program Card */}
       {referralStats && (

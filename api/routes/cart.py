@@ -29,7 +29,7 @@ async def get_user_cart_summary(user_id: int, db: AsyncSession) -> CartSummaryOu
 
     for item in cart_items:
         prod = item.product
-        if not prod:
+        if not prod or prod.is_draft:
             continue
         item_total = prod.price * item.qty
         subtotal += item_total
@@ -87,7 +87,7 @@ async def add_to_cart(
     db: AsyncSession = Depends(get_db),
 ):
     # Verify product exists
-    res = await db.execute(select(Product).where(Product.id == payload.product_id))
+    res = await db.execute(select(Product).where(Product.id == payload.product_id, Product.is_draft.is_(False)))
     product = res.scalars().first()
     if not product:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Mahsulot topilmadi")
@@ -130,7 +130,7 @@ async def update_cart_item(
 ):
     res = await db.execute(select(CartItem).where(CartItem.id == item_id, CartItem.user_id == user.id))
     item = res.scalars().first()
-    if not item:
+    if not item or not item.product or item.product.is_draft:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Savatdagi element topilmadi")
 
     item.qty = payload.qty

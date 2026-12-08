@@ -22,7 +22,7 @@ async def get_wishlist(
         select(Wishlist).where(Wishlist.user_id == user.id).order_by(Wishlist.created_at.desc())
     )
     items = res.scalars().all()
-    products = [item.product for item in items if item.product]
+    products = [item.product for item in items if item.product and not item.product.is_draft]
     return [enrich_product_out(p, cargo_rate) for p in products]
 
 
@@ -31,7 +31,11 @@ async def get_wishlist_ids(
     user: TelegramUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    res = await db.execute(select(Wishlist.product_id).where(Wishlist.user_id == user.id))
+    res = await db.execute(
+        select(Wishlist.product_id)
+        .join(Product, Product.id == Wishlist.product_id)
+        .where(Wishlist.user_id == user.id, Product.is_draft.is_(False))
+    )
     return [row[0] for row in res.all()]
 
 
@@ -42,7 +46,7 @@ async def toggle_wishlist(
     db: AsyncSession = Depends(get_db),
 ):
     # Verify product exists
-    res_p = await db.execute(select(Product).where(Product.id == payload.product_id))
+    res_p = await db.execute(select(Product).where(Product.id == payload.product_id, Product.is_draft.is_(False)))
     if not res_p.scalars().first():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Mahsulot topilmadi")
 

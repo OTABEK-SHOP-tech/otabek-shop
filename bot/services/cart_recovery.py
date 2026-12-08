@@ -62,6 +62,7 @@ async def recover_abandoned_carts(bot_instance: Bot) -> int:
                 c_res = await session.execute(cart_stmt)
                 items = c_res.scalars().all()
 
+                items = [item for item in items if item.product and not item.product.is_draft]
                 if not items:
                     continue
 
@@ -69,7 +70,7 @@ async def recover_abandoned_carts(bot_instance: Bot) -> int:
                 if has_moon10:
                     raw_text = (
                         f"🌸 <b>Salom, {escape(display_name)}!</b> ✨\n\n"
-                        f"Siz <b>Moonlight Chinese Shop</b> savatingizda ajoyib kiyimlarni unutib qoldirdingiz... 🛍️\n"
+                        f"Siz <b>Moonlight Chinese Shop</b> savatingizda ajoyib buyumlarni qoldirib ketdingiz... 🛍️\n"
                         f"Tanlagan {len(items)} ta go'zal buyumingiz sizni kutmoqda!\n\n"
                         f"🎁 <i>Maxsus siz uchun 10% chegirma taqdim etamiz:</i>\n"
                         f"🏷 Promokod: <code>MOON10</code>\n\n"

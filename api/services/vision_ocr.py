@@ -18,6 +18,7 @@ from api.services.formatters import (
     calculate_margin_percent,
     calculate_retail_price,
     parse_sizes,
+    strip_private_pricing_data,
 )
 
 logger = logging.getLogger(__name__)
@@ -947,6 +948,17 @@ def normalize_category(category_input: Optional[str]) -> str:
     return "idish" if mentions_dishware(clean) else ""
 
 
+def read_positive_specification(value: object, maximum: int) -> Optional[int]:
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        return None
+    if isinstance(value, str):
+        token = value.strip()
+        if not token.isdecimal() or len(token) > len(str(maximum)):
+            return None
+        value = int(token)
+    return value if 1 <= value <= maximum else None
+
+
 def parse_vision_response(
     data: Dict[str, Any],
     yuan_rate: Optional[int] = None,
@@ -1073,6 +1085,8 @@ def parse_vision_response(
 
     spec_flag = data.get("is_spec_screenshot")
     is_spec_screenshot = spec_flag if isinstance(spec_flag, bool) else num_price > 0 and norm_currency == "CNY"
+    dimensions = data.get("dimensions")
+    dish_dimensions = strip_private_pricing_data(dimensions)[:80] if cat_slug == "idish" and isinstance(dimensions, str) else ""
 
     return {
         "success": True,
@@ -1088,6 +1102,9 @@ def parse_vision_response(
         "colors": colors,
         "cargo_rate": cargo_rate,
         "weight_grams": weight_grams,
+        "dimensions": dish_dimensions or None,
+        "capacity_ml": read_positive_specification(data.get("capacity_ml"), 100_000) if cat_slug == "idish" else None,
+        "pieces": read_positive_specification(data.get("pieces"), 1_000) if cat_slug == "idish" else None,
         "is_spec_screenshot": is_spec_screenshot,
         "model_used": model_used,
         "raw_data": data,
@@ -1242,6 +1259,7 @@ async def extract_product_from_image(
         "7. cargo_rate: Optional cargo rate per 100g in UZS if explicitly shown on the screenshot, otherwise null.\n"
         "8. weight_grams: Optional item weight in grams if shown on the screenshot, otherwise null.\n"
         "9. is_spec_screenshot: Boolean (true if this image is a mobile app screenshot e.g. Pinduoduo/1688/Taobao checkout screen, spec selection modal, size table, shopping cart, or price summary with UI buttons and specs; false if this image is a clean clothing model photo or product photography).\n\n"
+        "10. For category 'idish', extract dimensions as short Uzbek text with units (e.g. 'Diametri 24 sm'), capacity_ml as an integer in milliliters, and pieces as the number of items in the package. Only use values explicitly printed in the listing or on the packaging. Use null for missing values and other categories.\n\n"
         "Output ONLY a valid JSON object matching this schema:\n"
         "{\n"
         '  "title": "string",\n'
@@ -1252,6 +1270,9 @@ async def extract_product_from_image(
         '  "colors": ["string"],\n'
         '  "cargo_rate": null,\n'
         '  "weight_grams": null,\n'
+        '  "dimensions": null,\n'
+        '  "capacity_ml": null,\n'
+        '  "pieces": null,\n'
         '  "is_spec_screenshot": true\n'
         "}"
     )

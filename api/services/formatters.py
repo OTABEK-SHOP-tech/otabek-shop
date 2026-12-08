@@ -649,6 +649,9 @@ def build_channel_caption(
     webapp_url: Optional[str] = None,
     source_price: Optional[int] = None,
     margin_percent: Optional[float] = None,
+    dimensions: Optional[str] = None,
+    capacity_ml: Optional[int] = None,
+    pieces: Optional[int] = None,
     **kwargs: Any,
 ) -> str:
     """
@@ -691,8 +694,16 @@ def build_channel_caption(
         if clean_title:
             quote_lines.append(f"✨ <b>{escape(clean_title)}</b>")
         quote_lines.append(f"🎟️ <b>Narx:</b> {format_price(price)}")
-        if is_non_clothing_category(clean_cat):
-            if normalize_category(clean_cat) in ("kosmetika", "aksessuar", "dekor", "soat", "idish", "boshqa"):
+        if normalize_category(clean_cat) == "idish":
+            clean_dimensions = strip_private_pricing_data(dimensions)
+            if clean_dimensions:
+                quote_lines.append(f"🌸 <b>O'lcham:</b> {escape(clean_dimensions)}")
+            if capacity_ml:
+                quote_lines.append(f"<b>Sig'im:</b> {capacity_ml} ml")
+            if pieces:
+                quote_lines.append(f"<b>To'plamda:</b> {pieces} dona")
+        elif is_non_clothing_category(clean_cat):
+            if normalize_category(clean_cat) in ("kosmetika", "aksessuar", "dekor", "soat", "boshqa"):
                 if sizes and sizes != ["Standart"]:
                     quote_lines.append(f"🌸 <b>O'lcham:</b> {escape(sizes_display)}")
             else:
@@ -780,6 +791,15 @@ def _is_valid_title_candidate(candidate: Optional[str]) -> bool:
     if _SIZE_ONLY_TITLE_RE.match(s):
         return False
     return True
+
+
+def has_descriptive_product_title(title: str) -> bool:
+    clean = re.sub(r"[🌸✨🎀]", "", title).strip().casefold()
+    return (
+        _is_valid_title_candidate(clean)
+        and clean not in {"mahsulot", "yangi mahsulot", "kiyim", "noma'lum mahsulot"}
+        and re.fullmatch(r"\d{1,3}(?:\s*[-/,]\s*\d{1,3})*", clean) is None
+    )
 
 
 def parse_channel_post(text: str, apply_margin: bool = False) -> Dict[str, Any]:

@@ -1,10 +1,16 @@
 from datetime import datetime
 from typing import Annotated, List, Optional, Any, Dict
-from pydantic import BaseModel, Field, ConfigDict, StringConstraints, field_validator
+from pydantic import BaseModel, Field, ConfigDict, StringConstraints, field_validator, model_validator
 
 
 # ==================== PRODUCT SCHEMAS ====================
-class ProductBase(BaseModel):
+class ProductSpecifications(BaseModel):
+    dimensions: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)] | None = None
+    capacity_ml: int | None = Field(default=None, ge=1, le=100_000)
+    pieces: int | None = Field(default=None, ge=1, le=1_000)
+
+
+class ProductBase(ProductSpecifications):
     title: str = Field(..., min_length=2, max_length=255)
     description: Optional[str] = Field(default="", max_length=5000)
     price: int = Field(..., ge=0, le=1_000_000_000)
@@ -18,26 +24,40 @@ class ProductBase(BaseModel):
     in_stock: bool = True
     is_new: bool = False
     is_hit: bool = False
+    is_draft: bool = False
 
 
 class ProductCreate(ProductBase):
     pass
 
 
-class ProductUpdate(BaseModel):
+class ProductUpdate(ProductSpecifications):
     title: Optional[str] = Field(default=None, min_length=2, max_length=255)
     description: Optional[str] = Field(default=None, max_length=5000)
     price: Optional[int] = Field(default=None, ge=0, le=1_000_000_000)
     old_price: Optional[int] = Field(default=None, ge=0, le=1_000_000_000)
     source_price: Optional[int] = Field(default=None, ge=0, le=1_000_000_000)
     category: Optional[str] = Field(default=None, min_length=1, max_length=100)
-    photos: Optional[List[str]] = None
-    sizes: Optional[List[str]] = None
-    colors: Optional[List[str]] = None
+    photos: Optional[List[str]] = Field(default=None, max_length=15)
+    sizes: Optional[List[str]] = Field(default=None, max_length=20)
+    colors: Optional[List[str]] = Field(default=None, max_length=20)
     weight_grams: Optional[int] = Field(default=None, ge=0, le=100_000)
     in_stock: Optional[bool] = None
     is_new: Optional[bool] = None
     is_hit: Optional[bool] = None
+    is_draft: Optional[bool] = None
+
+    @model_validator(mode="after")
+    def reject_null_for_required_fields(self) -> "ProductUpdate":
+        required_fields = {"title", "price", "category", "photos", "sizes", "colors", "in_stock", "is_new", "is_hit", "is_draft"}
+        for name in sorted(required_fields & self.model_fields_set):
+            if getattr(self, name) is None:
+                raise ValueError(f"{name} cannot be null")
+        return self
+
+
+class FeaturedProductSelection(BaseModel):
+    product_id: int | None = Field(ge=1, le=2_147_483_647)
 
 
 class ProductOut(BaseModel):
@@ -52,9 +72,13 @@ class ProductOut(BaseModel):
     sizes: List[str] = Field(default_factory=list)
     colors: List[str] = Field(default_factory=list)
     weight_grams: Optional[int] = None
+    dimensions: str | None = None
+    capacity_ml: int | None = None
+    pieces: int | None = None
     in_stock: bool = True
     is_new: bool = False
     is_hit: bool = False
+    is_draft: bool = False
     views: int = 0
     created_at: datetime
     formatted_price: str = ""

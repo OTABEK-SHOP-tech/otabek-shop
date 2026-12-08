@@ -1,9 +1,8 @@
 import React from 'react';
-import { Heart, Sparkles, Flame } from 'lucide-react';
+import { Heart, ImageOff } from 'lucide-react';
 import { Product } from '../types';
 import { formatPrice, getMediaUrl } from '../utils/format';
 import { haptic } from '../utils/telegram';
-import { useScrollReveal } from '../utils/useScrollReveal';
 
 export interface ProductCardProps {
   product: Product;
@@ -11,9 +10,11 @@ export interface ProductCardProps {
   onToggleWishlist: (productId: number) => void;
   onSelect: (product: Product) => void;
   soldOutLabel: string;
-  index?: number;
-  staggerDelay?: number;
-  disabledAnimation?: boolean;
+  newLabel: string;
+  hitLabel: string;
+  wishlistLabel: string;
+  categoryLabel?: string;
+  priority?: boolean;
 }
 
 export const ProductCard: React.FC<ProductCardProps> = ({
@@ -22,115 +23,93 @@ export const ProductCard: React.FC<ProductCardProps> = ({
   onToggleWishlist,
   onSelect,
   soldOutLabel,
-  index = 0,
-  staggerDelay,
-  disabledAnimation = false,
+  newLabel,
+  hitLabel,
+  wishlistLabel,
+  categoryLabel,
+  priority = false,
 }) => {
-  const { ref, isVisible, isSettled, handleTransitionEnd } = useScrollReveal({
-    disabled: disabledAnimation,
-    threshold: 0.08,
-    rootMargin: '0px 0px -20px 0px',
-  });
-
-  const handleWishlistClick = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    haptic.impact('medium');
-    onToggleWishlist(product.id);
-  };
-
-  const handleCardClick = () => {
-    haptic.selection();
-    onSelect(product);
-  };
-
-  const photoUrl = getMediaUrl(product.photos?.[0]);
-
-  // Stagger calculation: 65ms per card chunk in viewport (50ms - 80ms target range)
-  const calculatedDelay = staggerDelay !== undefined ? staggerDelay : (index % 4) * 65;
+  const badge = !product.in_stock ? soldOutLabel : product.is_new ? newLabel : product.is_hit ? hitLabel : null;
+  const previousPrice = product.old_price && product.old_price > product.price ? product.old_price : null;
+  const photo = product.photos?.[0];
 
   return (
-    <div
-      ref={ref}
-      onClick={handleCardClick}
-      onTransitionEnd={handleTransitionEnd}
-      style={{
-        transitionDelay: isVisible && !isSettled ? `${calculatedDelay}ms` : '0ms',
-      }}
-      className={`product-card-reveal ${isVisible ? 'is-visible' : ''} ${
-        isSettled ? 'is-settled' : ''
-      } group relative flex flex-col bg-white/90 dark:bg-sakura-darkcard/90 backdrop-blur-md rounded-3xl p-2.5 shadow-sakura-sm hover:shadow-sakura border border-sakura-pink/20 cursor-pointer overflow-hidden`}
-    >
-      {/* Product Image Container */}
-      <div className="relative w-full aspect-square rounded-2xl overflow-hidden bg-sakura-blush/40 dark:bg-sakura-darkcardsoft">
-        <img
-          src={photoUrl}
-          alt={product.title}
-          loading="lazy"
-          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-        />
-
-        {/* Sold out overlay */}
-        {!product.in_stock && (
-          <div className="absolute inset-0 bg-sakura-darkbg/70 backdrop-blur-[2px] flex items-center justify-center">
-            <span className="px-3 py-1 rounded-full bg-sakura-rose text-white text-xs font-extrabold tracking-wide shadow-md">
-              ❌ {soldOutLabel}
-            </span>
-          </div>
+    <article className="group relative isolate flex h-full min-w-0 flex-col rounded-[18px] border border-shop-line bg-white dark:border-white/10 dark:bg-sakura-darkcard">
+      <div className="relative aspect-[4/5] w-full overflow-hidden rounded-t-[17px] bg-shop-blush dark:bg-sakura-darkcardsoft">
+        {photo ? (
+          <img
+            src={getMediaUrl(photo)}
+            alt=""
+            loading={priority ? 'eager' : 'lazy'}
+            decoding="async"
+            fetchPriority={priority ? 'high' : 'auto'}
+            className={`h-full w-full object-cover motion-safe:transition-transform motion-safe:duration-300 motion-safe:group-hover:scale-[1.025] ${
+              product.in_stock ? '' : 'opacity-65'
+            }`}
+            onError={(event) => {
+              const fallbackUrl = getMediaUrl();
+              if (event.currentTarget.getAttribute('src') !== fallbackUrl) {
+                event.currentTarget.src = fallbackUrl;
+              }
+            }}
+          />
+        ) : (
+          <span className="grid h-full place-items-center text-shop-muted/60 dark:text-sakura-blush/50" aria-hidden="true">
+            <ImageOff className="h-8 w-8" strokeWidth={1.3} />
+          </span>
         )}
-
-        {/* Badges: New / Hit */}
-        <div className="absolute top-2 left-2 flex flex-col gap-1 z-10">
-          {product.is_hit && (
-            <span className="flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-amber-500/90 text-white text-[10px] font-bold backdrop-blur-sm shadow-sm">
-              <Flame className="w-3 h-3 fill-white" />
-              <span>HIT</span>
-            </span>
-          )}
-          {product.is_new && (
-            <span className="flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-sakura-rose/90 text-white text-[10px] font-bold backdrop-blur-sm shadow-sm">
-              <Sparkles className="w-3 h-3 fill-white" />
-              <span>YANGI</span>
-            </span>
-          )}
-        </div>
-
-        {/* Heart Wishlist Button */}
-        <button
-          onClick={handleWishlistClick}
-          className={`absolute top-2 right-2 p-2 rounded-full backdrop-blur-md shadow-sm transition-all duration-200 active:scale-125 z-10 ${
-            isWishlisted
-              ? 'bg-sakura-rose text-white scale-110 shadow-sakura animate-heart-pop'
-              : 'bg-white/80 dark:bg-sakura-darkcard/80 text-sakura-plum/60 hover:text-sakura-rose'
-          }`}
-          title="Wishlist"
-        >
-          <Heart className={`w-4 h-4 ${isWishlisted ? 'fill-white stroke-white' : ''}`} />
-        </button>
+        {badge && (
+          <span className="absolute left-2 top-2 max-w-[calc(100%-56px)] truncate rounded-md bg-white px-2 py-1 text-[11px] font-bold leading-tight text-shop-ink shadow-sm dark:bg-sakura-darkbg dark:text-sakura-blush">
+            {badge}
+          </span>
+        )}
       </div>
 
-      {/* Product Info */}
-      <div className="mt-2.5 px-1 flex flex-col flex-1 justify-between">
-        <div>
-          <span className="text-[11px] font-semibold text-sakura-rose dark:text-sakura-pink block uppercase tracking-wider">
-            #{product.category}
+      <div className="flex w-full flex-1 flex-col px-2.5 pb-3 pt-2.5 sm:px-3">
+        {categoryLabel && (
+          <span className="mb-1 truncate text-[11px] font-semibold text-shop-muted dark:text-sakura-blush/70">
+            {categoryLabel}
           </span>
-          <h3 className="text-xs sm:text-sm font-bold text-sakura-plum dark:text-white line-clamp-2 mt-0.5 leading-snug">
-            {product.title}
-          </h3>
-        </div>
-
-        {/* Price & Old Price */}
-        <div className="mt-2 flex items-baseline gap-1.5 flex-wrap">
-          <span className="text-xs sm:text-sm font-black text-sakura-rose dark:text-sakura-pink">
-            {formatPrice(product.price)}
+        )}
+        <h3 className="min-h-[2.5em] text-sm font-bold leading-[1.25] text-shop-ink dark:text-sakura-blush sm:text-base">
+          <button
+            type="button"
+            onClick={() => {
+              haptic.selection();
+              onSelect(product);
+            }}
+            className="block w-full text-left after:absolute after:inset-0 after:z-[1] after:rounded-[17px] focus-visible:outline-none focus-visible:after:outline focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-shop-rose dark:focus-visible:after:outline-sakura-pink"
+          >
+            <span className="line-clamp-2">{product.title}</span>
+          </button>
+        </h3>
+        <div className="mt-auto flex flex-wrap items-baseline gap-x-2 gap-y-0.5 pt-2.5">
+          <span className="whitespace-nowrap text-[15px] font-extrabold leading-tight tabular-nums text-shop-rose dark:text-sakura-pink">
+            {product.formatted_price || formatPrice(product.price)}
           </span>
-          {product.old_price && product.old_price > product.price && (
-            <span className="text-[10px] sm:text-xs text-sakura-plum/40 line-through">
-              {formatPrice(product.old_price)}
-            </span>
+          {previousPrice && (
+            <s className="whitespace-nowrap text-[11px] font-semibold text-shop-muted dark:text-sakura-blush/65">
+              {product.formatted_old_price || formatPrice(previousPrice)}
+            </s>
           )}
         </div>
       </div>
-    </div>
+      <button
+        type="button"
+        onClick={() => {
+          haptic.impact('light');
+          onToggleWishlist(product.id);
+        }}
+        aria-label={`${wishlistLabel} · ${product.title}`}
+        aria-pressed={isWishlisted}
+        className={`absolute right-0 top-0 z-10 grid min-h-11 min-w-11 place-items-center rounded-full ${
+          isWishlisted ? 'text-shop-rose' : 'text-shop-ink hover:text-shop-rose'
+        }`}
+      >
+        <span className="grid h-8 w-8 place-items-center rounded-full bg-white shadow-sm">
+          <Heart className={`h-4 w-4 ${isWishlisted ? 'fill-current' : ''}`} aria-hidden="true" />
+        </span>
+      </button>
+    </article>
   );
 };

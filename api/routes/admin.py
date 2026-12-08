@@ -6,13 +6,21 @@ from typing import List, Dict, Any, Optional
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Query, status, BackgroundTasks
-from sqlalchemy import select, func, desc, update, delete
+from sqlalchemy import select, func, desc, update, delete, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.auth import require_admin, TelegramUser
 from api.config import settings
-from api.routes.products import enrich_product_out, get_cargo_rate
+from api.routes.products import (
+    FEATURED_PRODUCT_KEY,
+    can_feature_product,
+    enrich_product_out,
+    get_cargo_rate,
+    get_featured_product_id,
+)
 from api.schemas import (
+    FeaturedProductSelection,
     ProductCreate,
     ProductUpdate,
     ProductOut,
@@ -24,7 +32,7 @@ from api.schemas import (
     AdminStatsOut,
     BroadcastCreate,
 )
-from api.services.formatters import build_channel_caption, format_price, format_cargo_stage, strip_private_pricing_data
+from api.services.formatters import build_channel_caption, format_price, format_cargo_stage, has_descriptive_product_title, strip_private_pricing_data
 from bot.loader import bot
 from bot.services.broadcaster import run_broadcast
 from bot.services.channel_post import post_product_to_channel
@@ -63,6 +71,85 @@ def _order_to_out(o: Order) -> OrderOut:
 
 
 # ==================== PRODUCTS ====================
+def _validate_product_title(title: str, *, is_draft: bool) -> str:
+    clean_title = strip_private_pricing_data(title)
+    if len(clean_title) < 2 or (not is_draft and not has_descriptive_product_title(clean_title)):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="To'liq mahsulot nomini kiriting")
+    return clean_title
+
+
+def _validate_catalog_publication(price: int, photos: list[str]) -> None:
+    if not photos or price <= 0:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="E'lon qilish uchun rasm va narxni kiriting")
+
+
+async def _resolve_product_category(db: AsyncSession, category: str) -> str:
+    slug = category.strip().removeprefix("#").lower()
+    if slug and await db.get(Category, slug) is not None:
+        return slug
+    if slug == "idish":
+        await db.execute(text(
+            "INSERT INTO categories (slug, name, emoji, sort_order) "
+            "VALUES (:slug, :name, :emoji, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM categories)) "
+            "ON CONFLICT (slug) DO NOTHING"
+        ), {"slug": slug, "name": "Idish-tovoq", "emoji": "🍽️"})
+        return slug
+    raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Mahsulot kategoriyasi topilmadi")
+
+
+@router.get("/products", response_model=list[ProductOut])
+async def admin_list_products(
+    limit: int = Query(100, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+    admin: TelegramUser = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> list[ProductOut]:
+    cargo_rate = await get_cargo_rate(db)
+    products = await db.scalars(select(Product).order_by(desc(Product.created_at), desc(Product.id)).offset(offset).limit(limit))
+    return [enrich_product_out(product, cargo_rate, is_admin=True) for product in products]
+
+
+@router.get("/products/featured", response_model=FeaturedProductSelection)
+async def admin_get_featured_product(
+    admin: TelegramUser = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> FeaturedProductSelection:
+    return FeaturedProductSelection(product_id=await get_featured_product_id(db))
+
+
+@router.put("/products/featured", response_model=FeaturedProductSelection)
+async def admin_set_featured_product(
+    payload: FeaturedProductSelection,
+    admin: TelegramUser = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> FeaturedProductSelection:
+    if payload.product_id is not None:
+        product = await db.get(Product, payload.product_id)
+        if product is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Mahsulot topilmadi")
+        if not can_feature_product(product):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Katalogda mavjud, nomi, narxi va rasmi bor mahsulotni tanlang",
+            )
+
+    value = str(payload.product_id) if payload.product_id is not None else ""
+    setting = await db.get(Setting, FEATURED_PRODUCT_KEY)
+    if setting is None:
+        db.add(Setting(key=FEATURED_PRODUCT_KEY, value=value))
+        try:
+            await db.commit()
+        except IntegrityError:
+            # Concurrent first selection can create the key after our lookup.
+            await db.rollback()
+            await db.execute(update(Setting).where(Setting.key == FEATURED_PRODUCT_KEY).values(value=value))
+            await db.commit()
+    else:
+        setting.value = value
+        await db.commit()
+    return payload
+
+
 @router.post("/products", response_model=ProductOut)
 async def admin_create_product(
     payload: ProductCreate,
@@ -70,8 +157,11 @@ async def admin_create_product(
     db: AsyncSession = Depends(get_db),
 ):
     cargo_rate = await get_cargo_rate(db)
-    clean_title = strip_private_pricing_data(payload.title) or payload.title
+    clean_title = _validate_product_title(payload.title, is_draft=payload.is_draft)
+    if not payload.is_draft:
+        _validate_catalog_publication(payload.price, payload.photos)
     clean_desc = strip_private_pricing_data(payload.description or "")
+    category = await _resolve_product_category(db, payload.category)
     from api.services.vision_ocr import normalize_colors
     clean_colors = normalize_colors(payload.colors) if payload.colors else []
     prod = Product(
@@ -80,14 +170,18 @@ async def admin_create_product(
         price=payload.price,
         old_price=payload.old_price,
         source_price=payload.source_price,
-        category=payload.category,
+        category=category,
         photos=payload.photos,
         sizes=payload.sizes,
         colors=clean_colors,
         weight_grams=payload.weight_grams,
+        dimensions=strip_private_pricing_data(payload.dimensions) or None,
+        capacity_ml=payload.capacity_ml,
+        pieces=payload.pieces,
         in_stock=payload.in_stock,
         is_new=payload.is_new,
         is_hit=payload.is_hit,
+        is_draft=payload.is_draft,
     )
     db.add(prod)
     await db.commit()
@@ -109,13 +203,21 @@ async def admin_update_product(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Mahsulot topilmadi")
 
     update_data = payload.model_dump(exclude_unset=True)
-    if "title" in update_data and update_data["title"]:
-        update_data["title"] = strip_private_pricing_data(update_data["title"]) or update_data["title"]
+    if "title" in update_data:
+        update_data["title"] = _validate_product_title(update_data["title"], is_draft=update_data.get("is_draft", prod.is_draft))
     if "description" in update_data and update_data["description"]:
         update_data["description"] = strip_private_pricing_data(update_data["description"])
     if "colors" in update_data and update_data["colors"]:
         from api.services.vision_ocr import normalize_colors
         update_data["colors"] = normalize_colors(update_data["colors"])
+    if "category" in update_data:
+        update_data["category"] = await _resolve_product_category(db, update_data["category"])
+    if "dimensions" in update_data:
+        update_data["dimensions"] = strip_private_pricing_data(update_data["dimensions"]) or None
+    if prod.is_draft and update_data.get("is_draft") is False:
+        combined_title = update_data.get("title", prod.title)
+        _validate_catalog_publication(update_data.get("price", prod.price), update_data.get("photos", prod.photos))
+        _validate_product_title(combined_title, is_draft=False)
     for key, value in update_data.items():
         setattr(prod, key, value)
 
@@ -135,6 +237,7 @@ async def admin_delete_product(
     if not prod:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Mahsulot topilmadi")
 
+    await db.execute(update(Setting).where(Setting.key == FEATURED_PRODUCT_KEY, Setting.value == str(product_id)).values(value=""))
     await db.delete(prod)
     await db.commit()
     return {"success": True, "deleted_id": product_id}
@@ -150,6 +253,8 @@ async def admin_post_product_to_channel(
     prod = res.scalars().first()
     if not prod:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Mahsulot topilmadi")
+    if prod.is_draft:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Kanalga yuborishdan oldin qoralamani katalogda e'lon qiling")
 
     result = await post_product_to_channel(prod)
     return result

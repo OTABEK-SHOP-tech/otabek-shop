@@ -1,11 +1,9 @@
-import os
 import logging
-from typing import Dict, Any, List
-from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, InputMediaPhoto, FSInputFile, LinkPreviewOptions
+from typing import Dict, Any, List, Mapping
+from aiogram.types import BufferedInputFile, InlineKeyboardMarkup, InputMediaPhoto, FSInputFile
 from pathlib import Path
 from sqlalchemy import select
 
-from api.config import settings
 from api.services.formatters import build_channel_caption, strip_private_pricing_data
 from api.services.telegram_fetcher import get_absolute_media_dir
 from api.services.vision_ocr import is_phone_screenshot
@@ -15,6 +13,10 @@ from db.models import Product, Setting
 from db.session import async_session_factory
 
 logger = logging.getLogger(__name__)
+PRODUCT_POST_SETTING_KEYS = (
+    "cargo_rate", "cargo_rate_avia", "cargo_rate_avto", "delivery_days", "delivery_days_avia",
+    "delivery_days_avto", "delivery_scope", "contact_username", "reviews_channel",
+)
 
 
 def _safe_int(val: Any, default: int) -> int:
@@ -25,7 +27,48 @@ def _safe_int(val: Any, default: int) -> int:
         return default
 
 
+def product_photo_input(photo: str | bytes, media_dir: Path) -> str | FSInputFile | BufferedInputFile:
+    if isinstance(photo, bytes):
+        return BufferedInputFile(photo, filename="product.jpg")
+    path = Path(photo)
+    if path.is_file():
+        return FSInputFile(path)
+    cached = media_dir / path.name
+    if path.name == photo and cached.is_file():
+        return FSInputFile(cached)
+    return photo
+
+
+def render_product_channel_caption(
+    product: Product, shop: Mapping[str, str], webapp_url: str | None = None,
+) -> str:
+    return strip_private_pricing_data(build_channel_caption(
+        category_slug=product.category,
+        price=product.price,
+        cargo_rate=_safe_int(shop.get("cargo_rate"), 10000),
+        cargo_rate_avia=_safe_int(shop.get("cargo_rate_avia"), 14000),
+        cargo_rate_avto=_safe_int(shop.get("cargo_rate_avto"), 10000),
+        delivery_days=shop.get("delivery_days", "7–18 kun"),
+        delivery_days_avia=shop.get("delivery_days_avia", "7–9 kun"),
+        delivery_days_avto=shop.get("delivery_days_avto", "14–18 kun"),
+        delivery_scope=shop.get("delivery_scope", "O'zbekiston bo'ylab"),
+        contact_username=shop.get("contact_username", "MOONLIGHT_ADMINNN"),
+        reviews_channel=shop.get("reviews_channel", "moonlight_shop_otzv"),
+        title=product.title,
+        sizes=product.sizes or [],
+        colors=product.colors or [],
+        dimensions=product.dimensions,
+        capacity_ml=product.capacity_ml,
+        pieces=product.pieces,
+        cargo_separate=True,
+        adapted_style=True,
+        webapp_url=webapp_url,
+    ))
+
+
 async def post_product_to_channel(product: Product) -> Dict[str, Any]:
+    if product.is_draft is True:
+        return {"success": False, "error": "Qoralamani avval e'lon qiling."}
     if not bot:
         return {"success": False, "error": "Bot is not running"}
 
@@ -58,16 +101,6 @@ async def post_product_to_channel(product: Product) -> Dict[str, Any]:
         res_settings = await session.execute(select(Setting))
         settings_map = {s.key: s.value for s in res_settings.scalars().all()}
 
-        cargo_rate = _safe_int(settings_map.get("cargo_rate"), 10000)
-        cargo_rate_avia = _safe_int(settings_map.get("cargo_rate_avia"), 14000)
-        cargo_rate_avto = _safe_int(settings_map.get("cargo_rate_avto"), 10000)
-        delivery_days_avia = settings_map.get("delivery_days_avia", "7–9 kun")
-        delivery_days_avto = settings_map.get("delivery_days_avto", "14–18 kun")
-        delivery_days = settings_map.get("delivery_days", "7–18 kun")
-        delivery_scope = settings_map.get("delivery_scope", "O'zbekiston bo'ylab")
-        contact_username = settings_map.get("contact_username", "MOONLIGHT_ADMINNN")
-        reviews_channel = settings_map.get("reviews_channel", "moonlight_shop_otzv")
-
         # Get bot username for deep link
         try:
             bot_info = await bot.get_me()
@@ -82,9 +115,6 @@ async def post_product_to_channel(product: Product) -> Dict[str, Any]:
         # Telegram channel posts use standard ?start=product_{id} deep links
         # which cleanly open the bot and launch the Mini App without "Invalid App" popups
         product_webapp_url = f"https://t.me/{clean_bot_username}?start=product_{product.id}"
-
-        # Ensure product title is sanitized so private pricing/profit margin never leaks
-        clean_product_title = strip_private_pricing_data(product.title) if product.title else None
 
         media_dir = get_absolute_media_dir()
 
@@ -135,46 +165,8 @@ async def post_product_to_channel(product: Product) -> Dict[str, Any]:
         if not photos:
             return {"success": False, "error": "Mahsulot rasmi yo'q. Kanalga rasmsiz tovar chiqarilmaydi."}
 
-        has_multiple_photos = len(photos) > 1
-
-        raw_caption = build_channel_caption(
-            category_slug=product.category,
-            price=product.price,
-            cargo_rate=cargo_rate,
-            cargo_rate_avia=cargo_rate_avia,
-            cargo_rate_avto=cargo_rate_avto,
-            delivery_days=delivery_days,
-            delivery_days_avia=delivery_days_avia,
-            delivery_days_avto=delivery_days_avto,
-            delivery_scope=delivery_scope,
-            contact_username=contact_username,
-            title=clean_product_title,
-            sizes=product.sizes or [],
-            colors=product.colors or [],
-            reviews_channel=reviews_channel,
-            cargo_separate=True,
-            adapted_style=True,
-            # For multiple photos (album), we provide webapp_url in caption so customers can click
-            # "🛍️ Do'konda xarid qilish" directly inside the album caption without extra messages.
-            # For single photo, webapp_url in caption is omitted (None) because the prominent inline button
-            # is attached directly underneath the single photo.
-            webapp_url=product_webapp_url if has_multiple_photos else None,
-        )
-        # Defense-in-depth safety check: strip any private pricing tags from final channel post
-        raw_caption = strip_private_pricing_data(raw_caption)
+        raw_caption = render_product_channel_caption(product, settings_map, product_webapp_url if len(photos) > 1 else None)
         premium_caption = upgrade_to_premium_emojis(raw_caption)
-
-        def _get_media_input(photo_item: Any):
-            if not photo_item:
-                return None
-            p_str = photo_item.file_id if hasattr(photo_item, "file_id") else str(photo_item)
-            if os.path.isfile(p_str):
-                return FSInputFile(p_str)
-            local_file = media_dir / p_str
-            if local_file.is_file():
-                return FSInputFile(str(local_file))
-            # Direct file_id or web URL
-            return p_str
 
         async def _attempt_post(use_premium: bool) -> int:
             cap = premium_caption if use_premium else strip_custom_emojis(raw_caption)
@@ -201,7 +193,7 @@ async def post_product_to_channel(product: Product) -> Dict[str, Any]:
                 media_group: List[InputMediaPhoto] = []
                 post_photos = photos[:10]
                 for idx, p in enumerate(post_photos):
-                    media_input = _get_media_input(p)
+                    media_input = product_photo_input(p, media_dir)
                     if idx == 0:
                         media_group.append(
                             InputMediaPhoto(
@@ -225,7 +217,7 @@ async def post_product_to_channel(product: Product) -> Dict[str, Any]:
                 return getattr(sent_msgs, "message_id", None)
             else:
                 # Single clean product photo: send with attached inline action button
-                photo_obj = _get_media_input(photos[0])
+                photo_obj = product_photo_input(photos[0], media_dir)
                 msg = await bot.send_photo(
                     chat_id=channel_id,
                     photo=photo_obj,

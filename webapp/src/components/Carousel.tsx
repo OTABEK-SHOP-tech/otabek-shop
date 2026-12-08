@@ -1,4 +1,5 @@
 import React from 'react';
+import type { Translations } from '../i18n';
 import { Product } from '../types';
 import { ProductCard } from './ProductCard';
 
@@ -8,7 +9,8 @@ interface CarouselProps {
   wishlistIds: number[];
   onToggleWishlist: (productId: number) => void;
   onSelect: (product: Product) => void;
-  soldOutLabel: string;
+  getCategoryLabel: (slug: string) => string;
+  t: Translations;
 }
 
 export const Carousel: React.FC<CarouselProps> = ({
@@ -17,32 +19,33 @@ export const Carousel: React.FC<CarouselProps> = ({
   wishlistIds,
   onToggleWishlist,
   onSelect,
-  soldOutLabel,
+  getCategoryLabel,
+  t,
 }) => {
-  if (!products || products.length === 0) return null;
+  if (!products.length) return null;
 
   return (
-    <div className="my-3">
-      <div className="px-4 mb-2 flex items-center justify-between">
-        <h3 className="text-sm font-extrabold text-sakura-plum dark:text-sakura-pink flex items-center gap-1.5">
-          <span>{title}</span>
-        </h3>
-      </div>
-
-      <div className="flex space-x-3 overflow-x-auto px-4 pb-2 no-scrollbar snap-x">
-        {products.map((product, idx) => (
-          <div key={product.id} className="w-[155px] sm:w-[175px] shrink-0 snap-start">
+    <section className="mt-7">
+      <h2 className="mb-3 font-logo text-2xl font-bold leading-tight text-shop-ink dark:text-sakura-blush sm:text-3xl">
+        {title}
+      </h2>
+      <ul className="no-scrollbar flex snap-x snap-proximity items-stretch gap-3 overflow-x-auto pb-1">
+        {products.map((product) => (
+          <li key={product.id} className="w-[46%] max-w-[220px] flex-none snap-start sm:w-[30%]">
             <ProductCard
-              index={idx}
               product={product}
               isWishlisted={wishlistIds.includes(product.id)}
               onToggleWishlist={onToggleWishlist}
               onSelect={onSelect}
-              soldOutLabel={soldOutLabel}
+              soldOutLabel={t.soldOut}
+              newLabel={t.newBadge}
+              hitLabel={t.hitBadge}
+              wishlistLabel={t.wishlist}
+              categoryLabel={getCategoryLabel(product.category)}
             />
-          </div>
+          </li>
         ))}
-      </div>
-    </div>
+      </ul>
+    </section>
   );
 };

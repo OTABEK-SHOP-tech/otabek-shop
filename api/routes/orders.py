@@ -62,7 +62,7 @@ async def create_order(
     if cart_items:
         for item in cart_items:
             prod = item.product
-            if not prod:
+            if not prod or prod.is_draft:
                 continue
             item_subtotal = prod.price * item.qty
             total += item_subtotal
@@ -93,6 +93,8 @@ async def create_order(
             if pid is not None:
                 p_res = await db.execute(select(Product).where(Product.id == int(pid)))
                 db_prod = p_res.scalars().first()
+            if db_prod and db_prod.is_draft:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Mahsulot topilmadi")
             if db_prod:
                 unit_price = db_prod.price
                 item_title = db_prod.title
@@ -122,6 +124,9 @@ async def create_order(
                 "weight_grams": item_weight,
                 "photo": item_photo,
             })
+
+    if not items_snapshot:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Savatda buyurtma beriladigan mahsulot yo'q")
 
     # Apply 20% coupon discount if provided
     discount_amount = 0

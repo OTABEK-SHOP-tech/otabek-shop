@@ -1,15 +1,16 @@
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select, or_, func, desc
+from sqlalchemy import select, or_, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.auth import get_current_user_optional, TelegramUser
 from api.schemas import ProductOut
-from api.services.formatters import format_price, calculate_cargo, strip_private_pricing_data
+from api.services.formatters import format_price, calculate_cargo, has_descriptive_product_title, strip_private_pricing_data
 from db.models import Product, Setting
 from db.session import get_db
 
 router = APIRouter(prefix="/products", tags=["products"])
+FEATURED_PRODUCT_KEY = "featured_product_id"
 
 
 def enrich_product_out(product: Product, cargo_rate: int = 12000, is_admin: bool = False) -> ProductOut:
@@ -31,9 +32,13 @@ def enrich_product_out(product: Product, cargo_rate: int = 12000, is_admin: bool
         sizes=product.sizes or [],
         colors=product.colors or [],
         weight_grams=product.weight_grams,
+        dimensions=strip_private_pricing_data(product.dimensions) or None,
+        capacity_ml=product.capacity_ml,
+        pieces=product.pieces,
         in_stock=product.in_stock,
         is_new=product.is_new,
         is_hit=product.is_hit,
+        is_draft=bool(product.is_draft),
         views=product.views or 0,
         created_at=product.created_at,
         formatted_price=format_price(product.price),
@@ -52,6 +57,22 @@ async def get_cargo_rate(db: AsyncSession) -> int:
     return 12000
 
 
+async def get_featured_product_id(db: AsyncSession) -> int | None:
+    setting = await db.get(Setting, FEATURED_PRODUCT_KEY)
+    if setting and setting.value.isascii() and setting.value.isdecimal() and len(setting.value) <= 10:
+        product_id = int(setting.value)
+        if 0 < product_id <= 2_147_483_647:
+            return product_id
+    return None
+
+
+def can_feature_product(product: Product) -> bool:
+    return bool(
+        not product.is_draft and product.in_stock and product.photos and product.price > 0
+        and has_descriptive_product_title(strip_private_pricing_data(product.title))
+    )
+
+
 @router.get("", response_model=List[ProductOut])
 async def list_products(
     category: Optional[str] = Query(None, description="Category slug"),
@@ -66,7 +87,7 @@ async def list_products(
 ):
     cargo_rate = await get_cargo_rate(db)
     is_admin = bool(user and user.is_admin)
-    query = select(Product)
+    query = select(Product).where(Product.is_draft.is_(False))
 
     if category and isinstance(category, str):
         clean_cat = category.replace("#", "").strip()
@@ -87,7 +108,7 @@ async def list_products(
 
     limit_val = limit if isinstance(limit, int) else 50
     offset_val = offset if isinstance(offset, int) else 0
-    query = query.order_by(desc(Product.in_stock), desc(Product.created_at)).offset(offset_val).limit(limit_val)
+    query = query.order_by(desc(Product.in_stock), desc(Product.created_at), desc(Product.id)).offset(offset_val).limit(limit_val)
     res = await db.execute(query)
     products = res.scalars().all()
 
@@ -96,22 +117,14 @@ async def list_products(
 
 @router.get("/hero", response_model=Optional[ProductOut])
 async def get_hero_product(db: AsyncSession = Depends(get_db)):
-    """
-    Get 'Kun mahsuloti 🌸' (Product of the day)
-    """
-    cargo_rate = await get_cargo_rate(db)
-    # Prefer is_hit and in_stock, otherwise latest in_stock
-    query = (
-        select(Product)
-        .where(Product.in_stock == True)
-        .order_by(desc(Product.is_hit), desc(Product.views), desc(Product.created_at))
-        .limit(1)
-    )
-    res = await db.execute(query)
-    product = res.scalars().first()
-    if not product:
+    """Return the product selected by an admin when it remains available."""
+    product_id = await get_featured_product_id(db)
+    if product_id is None:
         return None
-    return enrich_product_out(product, cargo_rate)
+    product = await db.get(Product, product_id)
+    if product is None or not can_feature_product(product):
+        return None
+    return enrich_product_out(product, await get_cargo_rate(db))
 
 
 @router.get("/{product_id}", response_model=ProductOut)
@@ -121,7 +134,7 @@ async def get_product_detail(
     db: AsyncSession = Depends(get_db),
 ):
     cargo_rate = await get_cargo_rate(db)
-    res = await db.execute(select(Product).where(Product.id == product_id))
+    res = await db.execute(select(Product).where(Product.id == product_id, Product.is_draft.is_(False)))
     product = res.scalars().first()
     if not product:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Mahsulot topilmadi")

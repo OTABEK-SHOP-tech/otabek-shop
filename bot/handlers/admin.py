@@ -1,12 +1,12 @@
-import io
 from html import escape
 import os
 import re
 import logging
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Mapping, Optional
 from pathlib import Path
+from uuid import uuid4
 
-from aiogram import Router, F
+from aiogram import Bot, Router, F
 from datetime import datetime, timezone
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.filters import Command, CommandObject, StateFilter
@@ -35,12 +35,11 @@ from api.services.formatters import (
     format_price,
     calculate_cargo,
     parse_channel_post,
-    build_channel_caption,
     parse_sizes,
-    format_sizes_display,
     calculate_retail_price,
     calculate_margin_percent,
     strip_private_pricing_data,
+    has_descriptive_product_title,
     is_non_clothing_category,
     normalize_category,
 )
@@ -50,14 +49,15 @@ from api.services.telegram_fetcher import (
     get_absolute_media_dir,
     TG_POST_LINK_RE,
 )
-from api.services.vision_ocr import DEFAULT_GEMINI_MODEL, extract_product_from_image, is_phone_screenshot
+from api.services.vision_ocr import DEFAULT_GEMINI_MODEL, extract_product_from_image, is_phone_screenshot, read_positive_specification
 from bot.keyboards.reply import get_admin_main_keyboard, get_main_reply_keyboard
-from bot.services.channel_post import post_product_to_channel
+from bot.services.channel_post import (
+    PRODUCT_POST_SETTING_KEYS, post_product_to_channel, product_photo_input, render_product_channel_caption,
+)
 from api.services.cloud_sync import sync_product_to_cloud
 from bot.services.ownership import claim_ownership, create_owner_invite
 from bot.services.premium_emojis import (
     upgrade_to_premium_emojis,
-    PREMIUM_BTN_BAG_ID,
     PREMIUM_BTN_STAR_ID,
 )
 from db.models import Admin, Product, Category, Review, Order, User, Setting
@@ -92,6 +92,8 @@ class ProductWizard(StatesGroup):
     weight = State()
     description = State()
     confirm = State()
+    editing_title = State()
+    editing_specs = State()
 
 
 # FSM States for Add Admin & Broadcast
@@ -330,7 +332,7 @@ def is_importable_message(message: Message) -> bool:
     text = (message.caption or message.text or "").strip()
 
     # 1. Any photo/screenshot sent by admin is candidate for product import
-    if get_import_photo_id(message):
+    if message.photo or get_import_photo_id(message):
         return True
 
     # 2. Boost command in text or caption
@@ -377,68 +379,37 @@ MARGIN_PERCENT_OPTIONS: List[int] = [
 ]
 
 
-def build_product_import_summary_keyboard(selected_margin: int = 30) -> InlineKeyboardMarkup:
-    """
-    Builds the inline keyboard with margin percentage selector buttons
-    (5% to 100% in 5% increments arranged cleanly in 4-column grid rows)
-    and action buttons (Save / Edit / Cancel).
-    """
-    active_m = min(MARGIN_PERCENT_OPTIONS, key=lambda x: abs(x - selected_margin))
-    keyboard: List[List[InlineKeyboardButton]] = []
+def build_product_import_summary_keyboard(
+    selected_margin: int = 30, *, show_margin_options: bool = False, show_dish_specs: bool = False,
+) -> InlineKeyboardMarkup:
+    if show_margin_options:
+        buttons = [
+            InlineKeyboardButton(text=f"{'✓ ' if option == selected_margin else ''}{option}%", callback_data=f"wizard_margin_{option}")
+            for option in MARGIN_PERCENT_OPTIONS
+        ]
+        keyboard = [buttons[index:index + 4] for index in range(0, len(buttons), 4)]
+        keyboard.append([InlineKeyboardButton(text="‹ Mahsulotga qaytish", callback_data="wizard_margin_close")])
+        return InlineKeyboardMarkup(inline_keyboard=keyboard)
 
-    # 5 rows x 4 buttons = 20 buttons covering 5% to 100%
-    for i in range(0, len(MARGIN_PERCENT_OPTIONS), 4):
-        row: List[InlineKeyboardButton] = []
-        for m in MARGIN_PERCENT_OPTIONS[i : i + 4]:
-            btn_text = f"✅ {m}%" if m == active_m else f"{m}%"
-            row.append(
-                InlineKeyboardButton(
-                    text=btn_text,
-                    callback_data=f"wizard_margin_{m}",
-                )
-            )
-        keyboard.append(row)
-
-    # Action buttons
-    keyboard.append([
-        InlineKeyboardButton(
-            text="✅ To'g'ri, saqlash & kanalga joylash",
-            callback_data="wizard_save_fast",
-            icon_custom_emoji_id=PREMIUM_BTN_BAG_ID,
-            style="primary",
-        ),
-    ])
-    keyboard.append([
-        InlineKeyboardButton(text="🏷️ Kategoriyani o'zgartirish", callback_data="wizard_edit_category"),
-    ])
-    keyboard.append([
-        InlineKeyboardButton(text="✏️ Qayta kiritish", callback_data="admin_add_product"),
-        InlineKeyboardButton(text="❌ Bekor qilish", callback_data="admin_cancel"),
-    ])
-
+    keyboard = [
+        [InlineKeyboardButton(text="Do‘kon va kanalga chiqarish", callback_data="wizard_save_fast", style="primary")],
+        [InlineKeyboardButton(text="Qoralama saqlash", callback_data="wizard_save_draft")],
+        [InlineKeyboardButton(text="Nomni tahrirlash", callback_data="wizard_edit_title"),
+         InlineKeyboardButton(text="Toifani almashtirish", callback_data="wizard_edit_category")],
+        [InlineKeyboardButton(text=f"Marja · {selected_margin}%", callback_data="wizard_margin_open"),
+         InlineKeyboardButton(text="Bekor qilish", callback_data="wizard_cancel_preview")],
+    ]
+    if show_dish_specs:
+        keyboard.insert(3, [InlineKeyboardButton(text="O‘lcham, sig‘im va dona soni", callback_data="wizard_edit_specs")])
     return InlineKeyboardMarkup(inline_keyboard=keyboard)
 
 
-def build_product_import_summary_text(data: dict) -> str:
-    """Builds the text for the preview summary card."""
-    photos = data.get("photos", [])
+def build_product_import_summary_text(data: dict, shop: Mapping[str, str] | None = None) -> str:
     cat_slug = normalize_category(data.get("category"))
     title = data.get("title") or "Mahsulot 🌸"
-    category_display = f"#{escape(cat_slug)}" if cat_slug else "Aniqlanmadi"
     source_price = data.get("source_price", 0)
     retail_price = data.get("price", 0)
     margin_percent = data.get("margin_percent", 30)
-    sizes = data.get("sizes", [])
-    colors = data.get("colors", [])
-    source_label = data.get("source_label", "Mahsulot importi")
-
-    sizes_display = format_sizes_display(sizes) if sizes else "Standart"
-    if colors:
-        from api.services.vision_ocr import normalize_colors
-        norm_colors = normalize_colors(colors)
-        colors_display = ", ".join(norm_colors) if norm_colors else "Standart"
-    else:
-        colors_display = "Standart"
     source_price_str = format_price(source_price) if source_price else "Aniqlanmadi"
     retail_price_str = format_price(retail_price) if retail_price else "Aniqlanmadi"
     margin_str = f"+{int(round(margin_percent))}%" if margin_percent is not None else "+30%"
@@ -446,36 +417,38 @@ def build_product_import_summary_text(data: dict) -> str:
     profit_uzs_str = format_price(profit_uzs) if profit_uzs > 0 else ""
     profit_suffix = f" <i>(Foyda: +{profit_uzs_str})</i>" if profit_uzs_str else ""
 
-    if is_non_clothing_category(cat_slug):
-        if cat_slug in ("kosmetika", "aksessuar", "dekor", "soat", "idish", "boshqa") and (not sizes or sizes == ["Standart"]):
-            size_line = ""
-        else:
-            size_line = f"🌸 <b>O'lcham:</b> {escape(sizes_display)}\n"
-    else:
-        size_line = f"🐾 <b>Razmer:</b> {escape(sizes_display)}\n"
-
-    summary = (
-        f"✨ <b>{source_label}: Mahsulot ma'lumotlari tayyor!</b> 🌸\n\n"
-        f"<blockquote>"
-        f"🏷️ <b>Kategoriya:</b> {category_display}\n"
-        f"🌸 <b>Nomi:</b> {escape(title)}\n"
-        f"📥 <b>Asl narxi (ta'minotchi):</b> {source_price_str}\n"
-        f"💰 <b>Sotuv narxi ({margin_str}):</b> <b>{retail_price_str}</b>{profit_suffix}\n"
-        f"{size_line}"
-        f"🎨 <b>Ranglar:</b> {escape(colors_display)}\n"
-        f"🌸 <b>Kargo:</b> AVIA 14k | AVTO 10k (100g)\n"
-        f"📸 <b>Rasmlar:</b> {len(photos)} ta"
-        f"</blockquote>\n\n"
-        f"🔒 <i>(Maxfiylik: Asl narxi va foyda foizi faqat sizga ko'rinadi. Kanalda va xaridorlarga faqat sof sotuv narxi chiqadi!)</i>\n\n"
-        f"<i>Saqlash tugmasini bossangiz, mahsulot do'konga qo'shiladi va avtomatik Moonlight kanaliga joylanadi.</i>"
+    preview = render_product_channel_caption(
+        Product(
+            category=cat_slug or "toifa_aniqlanmadi", title=title[:255], price=retail_price or 0,
+            sizes=data.get("sizes") or [], colors=data.get("colors") or [],
+            dimensions=data.get("dimensions"), capacity_ml=data.get("capacity_ml"), pieces=data.get("pieces"),
+        ),
+        shop or {},
     )
-    return summary
+    return (
+        f"<b>Mijoz ko‘radigan e’lon</b>\n\n{preview}\n\n"
+        f"<b>Faqat admin uchun</b>\n"
+        f"<b>Asl narxi (ta'minotchi):</b> {source_price_str}\n"
+        f"<b>Sotuv narxi ({margin_str}):</b> <b>{retail_price_str}</b>{profit_suffix}\n"
+        f"<i>Maxfiylik: Asl narxi va foyda foizi faqat sizga ko'rinadi.</i>"
+    )
 
 
 async def show_product_import_summary(message: Message, state: FSMContext) -> None:
-    """Builds and shows the final preview card before channel posting."""
-    data = await state.get_data() if state is not None else {}
-    summary = build_product_import_summary_text(data)
+    if state is None:
+        return
+    version = uuid4().hex
+    data = await state.update_data(preview_message_id=None, preview_version=version)
+    shop: dict[str, str] = {}
+    telegram_message = isinstance(getattr(message, "bot", None), Bot)
+    if telegram_message:
+        async with async_session_factory() as session:
+            rows = await session.scalars(select(Setting).where(Setting.key.in_(PRODUCT_POST_SETTING_KEYS)))
+            shop = {setting.key: setting.value for setting in rows if setting.value is not None}
+    if (await state.get_data()).get("preview_version") != version:
+        return
+    await state.update_data(preview_shop=shop)
+    summary = build_product_import_summary_text(data, shop)
 
     raw_margin = data.get("margin_percent")
     try:
@@ -483,13 +456,39 @@ async def show_product_import_summary(message: Message, state: FSMContext) -> No
     except (ValueError, TypeError):
         selected_margin = 30
 
-    markup = build_product_import_summary_keyboard(selected_margin)
+    markup = build_product_import_summary_keyboard(selected_margin, show_dish_specs=data.get("category") == "idish")
+    previous_state = await state.get_state()
+    await state.set_state(ProductWizard.confirm)
+    if previous_state and previous_state != ProductWizard.confirm.state:
+        await message.answer("Ma’lumotlar qabul qilindi.", reply_markup=ReplyKeyboardRemove())
 
-    if state is not None:
-        await state.set_state(ProductWizard.confirm)
-    # Remove reply keyboard if active and show inline summary
-    await message.answer("✅ <i>Ma'lumotlar qabul qilindi!</i>", reply_markup=ReplyKeyboardRemove())
-    await message.answer(upgrade_to_premium_emojis(summary), reply_markup=markup)
+    photos = data.get("photos") or []
+    if telegram_message and photos and len(summary.encode("utf-16-le")) <= 2048:
+        try:
+            sent = await message.answer_photo(product_photo_input(photos[0], get_absolute_media_dir()), caption=summary, reply_markup=markup)
+            await register_product_preview(state, version, sent.message_id)
+            return
+        except TelegramBadRequest as exc:
+            logger.info("Could not show the product photo in the import preview: %s", exc.message)
+    sent = await message.answer(summary, reply_markup=markup)
+    await register_product_preview(state, version, getattr(sent, "message_id", None))
+
+
+async def register_product_preview(state: FSMContext, version: str, message_id: int | None) -> None:
+    if isinstance(message_id, int) and (await state.get_data()).get("preview_version") == version:
+        await state.update_data(preview_message_id=message_id)
+
+
+async def product_button_is_current(
+    callback: CallbackQuery, state: FSMContext, field: str, *, current_data: dict | None = None,
+) -> bool:
+    data = await state.get_data() if current_data is None else current_data
+    expected_id = data.get(field)
+    message_id = getattr(callback.message, "message_id", None)
+    if message_id == expected_id or (expected_id is None and not isinstance(message_id, int)):
+        return True
+    await callback.answer("Bu karta eskirgan. Oxirgi kartadan foydalaning.", show_alert=True)
+    return False
 
 
 async def prompt_product_category(message: Message, state: FSMContext) -> None:
@@ -502,10 +501,14 @@ async def prompt_product_category(message: Message, state: FSMContext) -> None:
         if len(f"cat_pick_{slug}".encode()) <= 64
     ]
     await state.set_state(ProductWizard.category)
-    await message.answer(
+    await state.update_data(category_message_id=None)
+    sent = await message.answer(
         "🏷️ <b>Kategoriyani tanlang:</b>",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[buttons[i:i + 2] for i in range(0, len(buttons), 2)]),
     )
+    message_id = getattr(sent, "message_id", None)
+    if isinstance(message_id, int):
+        await state.update_data(category_message_id=message_id)
 
 
 def get_import_photo_id(message: Message) -> Optional[str]:
@@ -521,8 +524,75 @@ def get_import_photo_id(message: Message) -> Optional[str]:
 
 @router.callback_query(ProductWizard.confirm, F.data == "wizard_edit_category")
 async def handle_edit_import_category(callback: CallbackQuery, state: FSMContext):
+    if not await product_button_is_current(callback, state, "preview_message_id"):
+        return
     await callback.message.edit_reply_markup(reply_markup=None)
+    await state.update_data(editing_preview_category=True)
     await prompt_product_category(callback.message, state)
+    await callback.answer()
+
+
+@router.callback_query(ProductWizard.confirm, F.data == "wizard_edit_title")
+async def handle_edit_import_title(callback: CallbackQuery, state: FSMContext) -> None:
+    if not await product_button_is_current(callback, state, "preview_message_id"):
+        return
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await state.set_state(ProductWizard.editing_title)
+    await callback.answer()
+    await callback.message.answer("Mahsulotning aniq nomini yozing. Masalan: <i>Oq chinni likopcha</i>.")
+
+
+@router.message(ProductWizard.editing_title, F.text)
+async def process_import_title_edit(message: Message, state: FSMContext) -> None:
+    title = strip_private_pricing_data(message.text or "")
+    if len(title) > 255 or not has_descriptive_product_title(title):
+        await message.answer("Mahsulotning aniq nomini kiriting. Nom 2–255 belgidan iborat bo‘lishi kerak.")
+        return
+    await state.update_data(title=title)
+    await show_product_import_summary(message, state)
+
+
+@router.callback_query(ProductWizard.confirm, F.data == "wizard_edit_specs")
+async def handle_edit_dish_specs(callback: CallbackQuery, state: FSMContext) -> None:
+    if not await product_button_is_current(callback, state, "preview_message_id"):
+        return
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await state.set_state(ProductWizard.editing_specs)
+    await callback.answer()
+    await callback.message.answer(
+        "O‘lcham, sig‘im (ml) va qadoqdagi dona sonini <code>|</code> bilan ajrating. "
+        "Noma’lum maydon uchun <code>-</code> yozing.\n\n"
+        "Masalan: <code>Diametri 24 sm | - | 6</code>"
+    )
+
+
+@router.message(ProductWizard.editing_specs, F.text)
+async def process_import_spec_edit(message: Message, state: FSMContext) -> None:
+    parts = [part.strip() for part in (message.text or "").split("|")]
+    if len(parts) != 3 or len(parts[0]) > 80:
+        await message.answer("Shakl: <code>O‘lcham | ml | dona</code>. Masalan: <code>24 sm | - | 6</code>.")
+        return
+    dimensions, capacity_text, pieces_text = parts
+    capacity = read_positive_specification(capacity_text, 100_000)
+    pieces = read_positive_specification(pieces_text, 1_000)
+    if (capacity_text not in ("", "-") and capacity is None) or (pieces_text not in ("", "-") and pieces is None):
+        await message.answer("Sig‘im 1–100 000 ml, dona soni 1–1000 bo‘lishi mumkin. Noma’lum qiymat o‘rniga <code>-</code> yozing.")
+        return
+    await state.update_data(dimensions=strip_private_pricing_data(dimensions) if dimensions not in ("", "-") else None, capacity_ml=capacity, pieces=pieces)
+    await show_product_import_summary(message, state)
+
+
+@router.callback_query(ProductWizard.confirm, F.data.in_({"wizard_margin_open", "wizard_margin_close"}))
+async def handle_import_margin_menu(callback: CallbackQuery, state: FSMContext) -> None:
+    if not await product_button_is_current(callback, state, "preview_message_id"):
+        return
+    data = await state.get_data()
+    markup = build_product_import_summary_keyboard(
+        int(round(data.get("margin_percent") or 30)),
+        show_margin_options=callback.data == "wizard_margin_open",
+        show_dish_specs=data.get("category") == "idish",
+    )
+    await callback.message.edit_reply_markup(reply_markup=markup)
     await callback.answer()
 
 
@@ -548,19 +618,24 @@ async def load_import_photo(message: Message, photo_ref: str | bytes) -> Optiona
     return None
 
 
-@router.callback_query(F.data.regexp(r"^(?:wizard|import)_margin_(\d+)$"))
+@router.callback_query(ProductWizard.confirm, F.data.regexp(r"^(?:wizard|import)_margin_(\d+)$"))
 async def handle_import_margin_select(callback: CallbackQuery, state: FSMContext):
     """
     Handles user clicking on any profit margin button (5% to 100%).
     Recalculates retail price in real-time, updates FSM state,
     and updates the preview card with the newly selected margin highlighted.
     """
+    if not await product_button_is_current(callback, state, "preview_message_id"):
+        return
     match = re.match(r"^(?:wizard|import)_margin_(\d+)$", callback.data or "")
     if not match:
         await callback.answer()
         return
 
     new_margin = int(match.group(1))
+    if new_margin not in MARGIN_PERCENT_OPTIONS:
+        await callback.answer("Marja qiymati noto‘g‘ri.", show_alert=True)
+        return
     data = await state.get_data() if state is not None else {}
 
     source_price = data.get("source_price") or 0
@@ -591,18 +666,18 @@ async def handle_import_margin_select(callback: CallbackQuery, state: FSMContext
         updated_data = dict(data)
         updated_data.update(price=new_retail_price, margin_percent=new_margin, source_price=source_price)
 
-    summary_text = build_product_import_summary_text(updated_data)
-    markup = build_product_import_summary_keyboard(new_margin)
+    summary_text = build_product_import_summary_text(updated_data, updated_data.get("preview_shop"))
+    markup = build_product_import_summary_keyboard(new_margin, show_dish_specs=updated_data.get("category") == "idish")
 
     try:
         if callback.message and getattr(callback.message, "caption", None) is not None:
             await callback.message.edit_caption(
-                caption=upgrade_to_premium_emojis(summary_text),
+                caption=summary_text,
                 reply_markup=markup,
             )
         elif callback.message:
             await callback.message.edit_text(
-                upgrade_to_premium_emojis(summary_text),
+                summary_text,
                 reply_markup=markup,
             )
     except TelegramBadRequest as e:
@@ -746,6 +821,7 @@ async def process_product_import(
         classified_photo_refs: set[str | bytes] = set()
         vision_category_priority = -1
         vision_title_priority = -1
+        dish_specs: dict[str, str | int] = {}
 
         if photos and not status_msg:
             try:
@@ -754,7 +830,7 @@ async def process_product_import(
                 pass
 
         # Multimodal AI Vision extraction if photos are present and any core info is missing or generic
-        if photos and (not source_price or not sizes or not colors or sizes == ["Standart"] or len(colors) <= 1 or not cat_slug):
+        if photos and (not source_price or not sizes or not colors or sizes == ["Standart"] or len(colors) <= 1 or cat_slug in ("", "idish")):
             # Supplier details are usually last. Prefer a clean product photo for the item's identity.
             photos_to_check = dict.fromkeys(p.file_id if hasattr(p, "file_id") else p for p in [photos[-1], *photos[:-1]])
 
@@ -762,7 +838,8 @@ async def process_product_import(
                 # If price, sizes and colors are all found (and not generic Standart unless non-clothing), stop early
                 if (cat_slug and (caption_category == cat_slug or vision_category_priority == 1)
                         and source_price and sizes and colors
-                        and (sizes != ["Standart"] or is_non_clothing_category(cat_slug))):
+                        and (sizes != ["Standart"] or is_non_clothing_category(cat_slug))
+                        and (cat_slug != "idish" or classified_photo_refs)):
                     break
 
                 image_bytes = await load_import_photo(message, photo_ref)
@@ -816,6 +893,10 @@ async def process_product_import(
                             cargo_rate = vision_res["cargo_rate"]
                         if not parsed.get("weight_grams") and vision_res.get("weight_grams"):
                             parsed["weight_grams"] = vision_res["weight_grams"]
+                        if vision_slug == "idish":
+                            for field in ("dimensions", "capacity_ml", "pieces"):
+                                if vision_res.get(field) is not None:
+                                    dish_specs.setdefault(field, vision_res[field])
 
                         if "AI Vision" not in source_label:
                             source_label = f"{source_label} (AI Vision ✨)"
@@ -878,6 +959,9 @@ async def process_product_import(
                 description=final_desc,
                 source_label=source_label,
                 import_text=raw_text,
+                dimensions=dish_specs.get("dimensions") if cat_slug == "idish" else None,
+                capacity_ml=dish_specs.get("capacity_ml") if cat_slug == "idish" else None,
+                pieces=dish_specs.get("pieces") if cat_slug == "idish" else None,
             )
 
         # Require at least one product photo! Never allow text-only products without photos
@@ -1044,6 +1128,12 @@ async def handle_importable_post(
                 return
             elif current_state == ProductWizard.title.state:
                 await process_wizard_title(message, state)
+                return
+            elif current_state == ProductWizard.editing_title.state:
+                await process_import_title_edit(message, state)
+                return
+            elif current_state == ProductWizard.editing_specs.state:
+                await process_import_spec_edit(message, state)
                 return
             elif current_state == ProductWizard.category.state:
                 if text_check in ("❌ Bekor qilish", "/cancel"):
@@ -1445,6 +1535,8 @@ async def process_wizard_price(message: Message, state: FSMContext):
 
 @router.callback_query(ProductWizard.category, F.data.startswith("cat_pick_"))
 async def process_wizard_category(callback: CallbackQuery, state: FSMContext):
+    if not await product_button_is_current(callback, state, "category_message_id"):
+        return
     slug = callback.data.removeprefix("cat_pick_")
     if slug not in PRODUCT_CATEGORY_CHOICES:
         async with async_session_factory() as session:
@@ -1458,6 +1550,10 @@ async def process_wizard_category(callback: CallbackQuery, state: FSMContext):
         await state.update_data(category=slug, title=f"{name} 🌸")
     else:
         await state.update_data(category=slug)
+    if slug != "idish" and previous_category == "idish":
+        await state.update_data(dimensions=None, capacity_ml=None, pieces=None)
+    if data.get("editing_preview_category"):
+        await state.update_data(editing_preview_category=False)
     if not is_non_clothing_category(slug) and is_non_clothing_category(previous_category):
         data = await state.update_data(sizes=[])
 
@@ -1722,146 +1818,134 @@ async def process_wizard_description(message: Message, state: FSMContext):
     await show_product_import_summary(message, state)
 
 
-@router.callback_query(ProductWizard.confirm, F.data.in_(["wizard_save", "wizard_save_fast"]))
+@router.callback_query(ProductWizard.confirm, F.data.in_({"wizard_save", "wizard_save_fast", "wizard_save_draft"}))
 async def handle_save_product(callback: CallbackQuery, state: FSMContext):
     if state.key in _saving_product_drafts:
         await callback.answer("Mahsulot saqlanmoqda.")
         return
     _saving_product_drafts.add(state.key)
     try:
-        await save_product_draft(callback, state)
+        data = await state.get_data()
+        if not await product_button_is_current(callback, state, "preview_message_id", current_data=data):
+            return
+        await save_product_draft(callback, state, data, keep_draft=callback.data == "wizard_save_draft")
     finally:
         _saving_product_drafts.discard(state.key)
 
 
-async def save_product_draft(callback: CallbackQuery, state: FSMContext) -> None:
-    data = await state.get_data()
+async def update_product_preview_message(
+    message: Message, text: str, markup: InlineKeyboardMarkup | None = None,
+) -> None:
+    if isinstance(message.caption, str):
+        await message.edit_caption(caption=text, reply_markup=markup)
+    else:
+        await message.edit_text(text, reply_markup=markup)
+
+
+async def save_product_draft(callback: CallbackQuery, state: FSMContext, data: dict, *, keep_draft: bool = False) -> None:
     if not all(data.get(key) for key in ("title", "category", "price", "photos")):
-        await callback.answer("Ma'lumotlar topilmadi, qaytadan urinib ko'ring.", show_alert=True)
+        await callback.answer("Mahsulotning nomi, toifasi, narxi va rasmi kerak.", show_alert=True)
         return
 
     category_slug = data["category"]
-    prod_sizes = list(data.get("sizes") or [])
-    if not prod_sizes and is_non_clothing_category(category_slug):
+    saved_title = strip_private_pricing_data(data["title"]).strip()
+    if not keep_draft and not has_descriptive_product_title(saved_title):
+        await callback.answer("E’lon qilishdan oldin aniq nom kiriting.", show_alert=True)
+        return
+    if len(saved_title) < 2:
+        saved_title = "Mahsulot"
+    if category_slug == "idish":
         prod_sizes = ["Standart"]
+    else:
+        prod_sizes = list(data.get("sizes") or [])
+        if not prod_sizes and is_non_clothing_category(category_slug):
+            prod_sizes = ["Standart"]
+
     from api.services.vision_ocr import normalize_colors
-    raw_colors = [strip_private_pricing_data(c) for c in (data.get("colors") or []) if strip_private_pricing_data(c)]
-    prod_colors = normalize_colors(raw_colors)
-    if not prod_colors:
-        prod_colors = ["Rasmda ko'rsatilgan"]
+    raw_colors = [strip_private_pricing_data(color) for color in (data.get("colors") or [])]
+    prod_colors = normalize_colors(raw_colors) or ["Rasmda ko'rsatilgan"]
+
+    fields = dict(
+        title=saved_title[:255],
+        description=strip_private_pricing_data(data.get("description", "")),
+        price=data["price"],
+        old_price=data.get("old_price"),
+        source_price=data.get("source_price"),
+        category=category_slug,
+        photos=data["photos"],
+        sizes=prod_sizes,
+        colors=prod_colors,
+        weight_grams=data.get("weight_grams"),
+        dimensions=data.get("dimensions") if category_slug == "idish" else None,
+        capacity_ml=data.get("capacity_ml") if category_slug == "idish" else None,
+        pieces=data.get("pieces") if category_slug == "idish" else None,
+        is_draft=keep_draft,
+    )
 
     async with async_session_factory() as session:
-        # 1. Ensure category exists or auto-create it
-        cat_res = await session.execute(select(Category).where(Category.slug == category_slug))
-        if not cat_res.scalars().first():
-            slug_emojis = {
-                "hoodie": "🧥", "hudi": "🧥", "jempir": "🧶", "sviter": "🧶",
-                "wig": "💇‍♀️", "parik": "💇‍♀️", "scarf": "🧣", "sharf": "🧣",
-                "sumka": "👜", "koylak": "👗", "yubka": "👗", "skirt": "👗",
-                "oyoqkiyim": "👠", "shoes": "👟", "krossovka": "👟", "aksessuar": "🎀",
-                "kosmetika": "💄", "tuxedo": "🤵", "shim": "👖", "pants": "👖",
-                "soat": "⌚", "dekor": "🧸",
-            }
-            name, emoji = PRODUCT_CATEGORY_CHOICES.get(
-                category_slug, (category_slug.capitalize(), slug_emojis.get(category_slug, "🌸")),
-            )
-            max_order_res = await session.execute(select(func.coalesce(func.max(Category.sort_order), 0)))
-            max_order = max_order_res.scalar() or 0
-            session.add(Category(
-                slug=category_slug,
-                name=name,
-                emoji=emoji,
-                sort_order=max_order + 1,
-            ))
+        draft_id = data.get("saved_draft_id")
+        prod = await session.get(Product, draft_id, with_for_update={"of": Product}) if draft_id else None
+        if draft_id and (prod is None or not prod.is_draft):
+            await callback.answer("Bu qoralama boshqa joyda e’lon qilingan yoki o‘chirilgan.", show_alert=True)
+            return
 
-        # 2. Save product with source_price and retail price
-        saved_title = (strip_private_pricing_data(data["title"]) or data["title"]).strip()
-        if len(saved_title) < 2:
-            saved_title = f"{category_slug.capitalize()} 🌸" if category_slug else "Mahsulot 🌸"
-        prod = Product(
-            title=saved_title,
-            description=strip_private_pricing_data(data.get("description", "")),
-            price=data["price"],
-            old_price=data.get("old_price"),
-            source_price=data.get("source_price"),
-            category=category_slug,
-            photos=data.get("photos", []),
-            sizes=prod_sizes,
-            colors=prod_colors,
-            weight_grams=data.get("weight_grams"),
-            in_stock=True,
-            is_new=True,
-        )
-        session.add(prod)
+        if await session.get(Category, category_slug) is None:
+            name, emoji = PRODUCT_CATEGORY_CHOICES.get(category_slug, (category_slug.capitalize(), "🌸"))
+            max_order = await session.scalar(select(func.coalesce(func.max(Category.sort_order), 0))) or 0
+            session.add(Category(slug=category_slug, name=name, emoji=emoji, sort_order=max_order + 1))
+            # Flush the parent row before a draft update can set the foreign key to this new category.
+            try:
+                await session.flush()
+            except SQLAlchemyError:
+                logger.exception("Could not create product category")
+                await callback.answer("Toifani saqlab bo‘lmadi. Qayta urinib ko‘ring.", show_alert=True)
+                return
+
+        if prod is None:
+            prod = Product(**fields, in_stock=True, is_new=True)
+            session.add(prod)
+        else:
+            for field, value in fields.items():
+                setattr(prod, field, value)
         try:
+            await session.flush()
+            prod_id = prod.id
             await session.commit()
         except SQLAlchemyError:
-            logger.exception("Could not save product draft")
-            await callback.answer("Mahsulotni saqlab bo'lmadi. Qaytadan urinib ko'ring.", show_alert=True)
+            logger.exception("Could not save product")
+            await callback.answer("Mahsulotni saqlab bo‘lmadi. Qayta urinib ko‘ring.", show_alert=True)
             return
-        await session.refresh(prod)
-        prod_id = prod.id
 
-    # Sync immediately to Cloud Mini App in the background
+    if (await state.get_data()).get("preview_message_id") == data.get("preview_message_id"):
+        await state.clear()
+    if keep_draft:
+        await callback.answer("Qoralama saqlandi.")
+        await update_product_preview_message(
+            callback.message,
+            f"<b>Qoralama saqlandi</b>\n{escape(saved_title)} · {format_price(prod.price)}",
+            InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="Qoralamani ochish", callback_data=f"admin_draft_open_{prod_id}"),
+                InlineKeyboardButton(text="Qoralamalar", callback_data="admin_list_drafts"),
+            ]]),
+        )
+        return
+
     asyncio.create_task(sync_product_to_cloud(prod))
-
-    await state.clear()
-    await callback.answer("Saqlandi!")
-
-    # 3. Auto-publish to Moonlight channel adapted to brand
+    await callback.answer("Do‘konga joylandi.")
     channel_res = await post_product_to_channel(prod)
-    if channel_res.get("success"):
-        sizes_txt = format_sizes_display(prod.sizes) if prod.sizes else "Standart"
-        saved_msg = (
-            f"✅ <b>Mahsulot muvaffaqiyatli saqlandi va kanalga joylandi! (#{prod_id})</b> 🌸\n\n"
-            f"🏷️ <b>Kategoriya:</b> #{prod.category}\n"
-            f"🎀 <b>Nomi:</b> {escape(prod.title)}\n"
-            f"💰 <b>Sotuv narxi:</b> {format_price(prod.price)}\n"
-            f"📥 <b>Asl narxi:</b> {format_price(prod.source_price) if prod.source_price else '—'}\n"
-            f"📦 <b>Kargo tariflari (har 100g alohida):</b>\n"
-            f"  ✈️ AVIA: 14.000 so'm / 100g (7–9 kun)\n"
-            f"  🚗 AVTO: 10.000 so'm / 100g (14–18 kun)\n"
-            f"👗 <b>O'lchamlar:</b> {escape(sizes_txt)}\n"
-            f"📢 <b>Kanal:</b> @moonlight_chinese_shop\n"
-            f"🛍️ Mini App havolasi ulandi."
-        )
-        await callback.message.edit_text(
-            upgrade_to_premium_emojis(saved_msg),
-            reply_markup=InlineKeyboardMarkup(
-                inline_keyboard=[
-                    [
-                        InlineKeyboardButton(
-                            text="➕ Yana mahsulot",
-                            callback_data="admin_add_product",
-                            icon_custom_emoji_id=PREMIUM_BTN_BAG_ID,
-                            style="primary",
-                        ),
-                        InlineKeyboardButton(text="👑 Bosh menyu", callback_data="admin_done"),
-                    ]
-                ]
-            )
-        )
+    published = channel_res.get("success")
+    if published:
+        action = InlineKeyboardButton(text="Yangi mahsulot", callback_data="admin_add_product", style="primary")
     else:
-        err_msg = channel_res.get("error", "Noma'lum xatolik")
-        await callback.message.edit_text(
-            f"✅ <b>Mahsulot do'konda saqlandi! (#{prod_id})</b> 🌸\n\n"
-            f"⚠️ <b>Kanalga avtomatik joylashda xatolik:</b>\n{escape(str(err_msg))}\n\n"
-            f"Bot kanalingizda administrator ekanligini tekshirib, qayta kanalga joylashingiz mumkin:",
-            reply_markup=InlineKeyboardMarkup(
-                inline_keyboard=[
-                    [
-                        InlineKeyboardButton(
-                            text="📢 Qayta kanalga joylash",
-                            callback_data=f"post_channel_now_{prod_id}",
-                        ),
-                        InlineKeyboardButton(
-                            text="👑 Bosh menyu",
-                            callback_data="admin_done",
-                        )
-                    ]
-                ]
-            )
-        )
+        action = InlineKeyboardButton(text="Kanalga qayta yuborish", callback_data=f"post_channel_now_{prod_id}")
+    status_text = "Do‘kon va kanalga joylandi" if published else "Do‘konga joylandi"
+    error_detail = str(channel_res.get("error") or "Yuborib bo‘lmadi.")[:300]
+    error_text = "" if published else f"\n\nKanal: {escape(error_detail)}"
+    await update_product_preview_message(
+        callback.message,
+        f"<b>{status_text}</b>\n{escape(prod.title)} · {format_price(prod.price)}{error_text}",
+        InlineKeyboardMarkup(inline_keyboard=[[action, InlineKeyboardButton(text="Bosh menyu", callback_data="admin_done")]]),
+    )
 
 
 @router.callback_query(F.data.startswith("post_channel_now_"))
@@ -1873,16 +1957,19 @@ async def handle_post_channel_now(callback: CallbackQuery):
         if not prod:
             await callback.answer("Mahsulot topilmadi", show_alert=True)
             return
+        if prod.is_draft:
+            await callback.answer("Qoralamani ochib, ‘Do‘kon va kanalga chiqarish’ni bosing.", show_alert=True)
+            return
 
         result = await post_product_to_channel(prod)
 
     if result.get("success"):
-        await callback.message.edit_text(
+        await update_product_preview_message(callback.message,
             f"✅ <b>Mahsulot kanalga muvaffaqiyatli joylandi!</b> 🌸\n"
             f"Do'konda ko'rish havolasi bilan birga post qilindi."
         )
     else:
-        await callback.message.edit_text(
+        await update_product_preview_message(callback.message,
             f"⚠️ <b>Kanalga joylashda xatolik:</b>\n{escape(str(result.get('error') or ''))}\n\n"
             f"Bot kanalingizda administrator ekanligini va ruxsatlari borligini tekshiring."
         )
@@ -1890,10 +1977,71 @@ async def handle_post_channel_now(callback: CallbackQuery):
 
 
 # ==================== PRODUCT LIST & MANAGEMENT ====================
+@router.callback_query(F.data.regexp(r"^admin_list_drafts(?:_\d+)?$"))
+async def handle_list_drafts(callback: CallbackQuery) -> None:
+    suffix = (callback.data or "").rsplit("_", 1)[-1]
+    page = int(suffix) if suffix.isdecimal() else 0
+    page_size = 8
+    async with async_session_factory() as session:
+        result = await session.scalars(
+            select(Product).where(Product.is_draft.is_(True))
+            .order_by(Product.created_at.desc(), Product.id.desc()).offset(page * page_size).limit(page_size + 1)
+        )
+        drafts = result.all()
+
+    buttons = [[InlineKeyboardButton(text=product.title[:40], callback_data=f"admin_draft_open_{product.id}")]
+               for product in drafts[:page_size]]
+    page_controls = []
+    if page:
+        page_controls.append(InlineKeyboardButton(text="‹ Oldingi", callback_data=f"admin_list_drafts_{page - 1}"))
+    if len(drafts) > page_size:
+        page_controls.append(InlineKeyboardButton(text="Keyingi ›", callback_data=f"admin_list_drafts_{page + 1}"))
+    if page_controls:
+        buttons.append(page_controls)
+    buttons.append([InlineKeyboardButton(text="Bosh menyu", callback_data="admin_menu")])
+    text = "<b>Qoralamalar</b>" if drafts else "Hozircha bu sahifada qoralama yo‘q."
+    await update_product_preview_message(callback.message, text, InlineKeyboardMarkup(inline_keyboard=buttons))
+    await callback.answer()
+
+
+@router.callback_query(F.data.regexp(r"^admin_draft_open_\d+$"))
+async def handle_open_draft(callback: CallbackQuery, state: FSMContext) -> None:
+    draft_id = int(callback.data.rsplit("_", 1)[-1])
+    async with async_session_factory() as session:
+        product = await session.get(Product, draft_id)
+        if not product or not product.is_draft:
+            await callback.answer("Qoralama topilmadi.", show_alert=True)
+            return
+        if not product.photos or product.price <= 0:
+            markup = get_admin_main_keyboard()
+            if settings.WEBAPP_URL.startswith("https://"):
+                markup = InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(
+                        text="Mini App’da tahrirlash",
+                        web_app=WebAppInfo(url=f"{settings.WEBAPP_URL.rstrip('/')}?tab=admin"),
+                    ),
+                ]])
+            await callback.answer()
+            await callback.message.answer("Qoralamaga rasm va narx qo‘shish uchun Mini App admin panelini oching.", reply_markup=markup)
+            return
+        margin = round((product.price - product.source_price) * 100 / product.source_price) if product.source_price else 30
+        await state.set_data({
+            "saved_draft_id": product.id, "source_label": "Qoralama", "title": product.title,
+            "description": product.description, "category": product.category, "price": product.price,
+            "old_price": product.old_price, "source_price": product.source_price, "margin_percent": margin,
+            "photos": product.photos, "sizes": product.sizes, "colors": product.colors,
+            "weight_grams": product.weight_grams, "dimensions": product.dimensions,
+            "capacity_ml": product.capacity_ml, "pieces": product.pieces,
+        })
+    await state.set_state(ProductWizard.confirm)
+    await callback.answer()
+    await show_product_import_summary(callback.message, state)
+
+
 @router.callback_query(F.data == "admin_list_products")
 async def handle_list_products(callback: CallbackQuery):
     async with async_session_factory() as session:
-        res = await session.execute(select(Product).order_by(desc(Product.created_at)).limit(10))
+        res = await session.execute(select(Product).where(Product.is_draft.is_(False)).order_by(desc(Product.created_at)).limit(10))
         products = res.scalars().all()
 
     if not products:
@@ -2562,7 +2710,12 @@ async def handle_return_admin_menu(callback: CallbackQuery, state: FSMContext = 
     if state:
         await state.clear()
     try:
-        await callback.message.edit_text("👑 <b>Moonlight Chinese Shop — Admin Paneli</b> 🌸", reply_markup=get_admin_main_keyboard())
+        title = "👑 <b>Moonlight Chinese Shop — Admin Paneli</b> 🌸"
+        if isinstance(callback.message.caption, str):
+            await callback.message.edit_reply_markup(reply_markup=None)
+            await callback.message.answer(title, reply_markup=get_admin_main_keyboard())
+        else:
+            await callback.message.edit_text(title, reply_markup=get_admin_main_keyboard())
     except Exception:
         await callback.message.answer("👑 <b>Moonlight Chinese Shop — Admin Paneli</b> 🌸", reply_markup=get_admin_main_keyboard())
     await callback.answer()
@@ -2572,10 +2725,20 @@ async def handle_return_admin_menu(callback: CallbackQuery, state: FSMContext = 
 async def handle_admin_cancel(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     try:
-        await callback.message.edit_text("❌ Jarayon bekor qilindi.", reply_markup=get_admin_main_keyboard())
+        if isinstance(callback.message.caption, str):
+            await callback.message.edit_caption(caption="Jarayon bekor qilindi.")
+            await callback.message.answer("Bosh menyu", reply_markup=get_admin_main_keyboard())
+        else:
+            await callback.message.edit_text("Jarayon bekor qilindi.", reply_markup=get_admin_main_keyboard())
     except Exception:
         await callback.message.answer("❌ Jarayon bekor qilindi.", reply_markup=get_admin_main_keyboard())
     await callback.answer()
+
+
+@router.callback_query(ProductWizard.confirm, F.data == "wizard_cancel_preview")
+async def handle_cancel_product_preview(callback: CallbackQuery, state: FSMContext) -> None:
+    if await product_button_is_current(callback, state, "preview_message_id"):
+        await handle_admin_cancel(callback, state)
 
 
 @router.callback_query(F.data == "admin_orders")

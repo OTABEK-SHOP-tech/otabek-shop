@@ -2,7 +2,8 @@ import React from 'react';
 import { Product } from '../types';
 import { ProductCard } from '../components/ProductCard';
 import { EmptyState } from '../components/EmptyState';
-import { Translations } from '../i18n';
+import { Language, Translations } from '../i18n';
+import { getCategoryName } from '../utils/categoryNames';
 
 interface WishlistPageProps {
   products: Product[];
@@ -10,6 +11,7 @@ interface WishlistPageProps {
   onToggleWishlist: (productId: number) => void;
   onSelectProduct: (product: Product) => void;
   onExplore: () => void;
+  language: Language;
   t: Translations;
 }
 
@@ -19,6 +21,7 @@ export const WishlistPage: React.FC<WishlistPageProps> = ({
   onToggleWishlist,
   onSelectProduct,
   onExplore,
+  language,
   t,
 }) => {
   const wishlistedProducts = products.filter((p) => wishlistIds.includes(p.id));
@@ -37,27 +40,25 @@ export const WishlistPage: React.FC<WishlistPageProps> = ({
   }
 
   return (
-    <div className="pb-32 px-4 max-w-md mx-auto">
-      <div className="py-3 flex items-center justify-between">
-        <h2 className="text-lg font-black text-sakura-plum dark:text-white flex items-center gap-2">
-          <span>❤️</span>
-          <span>{t.wishlist}</span>
-          <span className="text-xs font-bold text-sakura-rose bg-sakura-blush dark:bg-sakura-darkcardsoft px-2 py-0.5 rounded-full">
-            {wishlistedProducts.length} ta
-          </span>
-        </h2>
+    <div className="px-4 pb-[calc(var(--shop-nav-height)+24px)] sm:px-6">
+      <div className="flex items-center justify-between py-4">
+        <h2 className="font-logo text-3xl font-bold text-shop-ink dark:text-sakura-blush">{t.wishlist}</h2>
+        <span className="text-sm font-bold text-shop-muted dark:text-sakura-blush/70">{wishlistedProducts.length.toLocaleString(language)}</span>
       </div>
 
-      <div className="grid grid-cols-2 gap-3">
-        {wishlistedProducts.map((p, idx) => (
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4">
+        {wishlistedProducts.map((p) => (
           <ProductCard
             key={p.id}
-            index={idx}
             product={p}
             isWishlisted={true}
             onToggleWishlist={onToggleWishlist}
             onSelect={onSelectProduct}
             soldOutLabel={t.soldOut}
+            newLabel={t.newBadge}
+            hitLabel={t.hitBadge}
+            wishlistLabel={t.wishlist}
+            categoryLabel={getCategoryName(p.category, language)}
           />
         ))}
       </div>

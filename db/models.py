@@ -13,6 +13,7 @@ from sqlalchemy import (
     UniqueConstraint,
     CheckConstraint,
     Index,
+    false,
 )
 from sqlalchemy.orm import declarative_base, relationship
 
@@ -70,6 +71,10 @@ class Product(Base):
     sizes = Column(JSON, nullable=False, default=list)  # list of strings e.g. ["S", "M", "L"]
     colors = Column(JSON, nullable=False, default=list)  # list of strings e.g. ["Pushti 🌸", "Oq 🤍"]
     weight_grams = Column(Integer, nullable=True)  # e.g. 350g
+    dimensions = Column(String(80), nullable=True)
+    capacity_ml = Column(Integer, nullable=True)
+    pieces = Column(Integer, nullable=True)
+    is_draft = Column(Boolean, default=False, server_default=false(), nullable=False)
     in_stock = Column(Boolean, default=True, nullable=False, index=True)
     is_new = Column(Boolean, default=False, nullable=False, index=True)
     is_hit = Column(Boolean, default=False, nullable=False, index=True)

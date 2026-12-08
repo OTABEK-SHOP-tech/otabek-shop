@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   ShieldCheck,
   Plus,
@@ -26,6 +26,9 @@ import {
   Calendar,
   Folder,
   Star,
+  ArrowLeft,
+  ArrowRight,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { Product, Category, Order, Review, AdminStats, Contest, LeaderboardEntry, SuspiciousUserItem } from '../types';
 import { formatPrice, getMediaUrl } from '../utils/format';
@@ -34,9 +37,17 @@ import { Translations } from '../i18n';
 
 const PLACE_BADGES = ['🥇', '🥈', '🥉'];
 const placeBadge = (index: number): string => PLACE_BADGES[index] ?? '🏅';
+const EDITOR_FIELD = 'min-h-11 w-full rounded-xl border border-sakura-pink/40 bg-sakura-cream px-3 py-2.5 text-base text-sakura-plum focus:border-sakura-darkrose focus:outline-none dark:bg-sakura-darkcardsoft dark:text-white sm:text-sm';
 
 function contestPrizes(contest: Pick<Contest, 'prize_1' | 'prize_2' | 'prize_3' | 'prizes'>): string[] {
   return contest.prizes?.length ? contest.prizes : [contest.prize_1, contest.prize_2, contest.prize_3];
+}
+
+async function getAdminError(response: Response, fallback: string): Promise<string> {
+  const body: { detail?: unknown; error?: unknown } = await response.json().catch(() => ({}));
+  if (typeof body.detail === 'string') return body.detail;
+  if (typeof body.error === 'string') return body.error;
+  return fallback;
 }
 
 interface AdminPageProps {
@@ -73,7 +84,15 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
   const [isProductModalOpen, setIsProductModalOpen] = useState(false);
+  const productDialog = useRef<HTMLDialogElement>(null);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [editorialProducts, setEditorialProducts] = useState<Product[] | null>(null);
+  const [featuredId, setFeaturedId] = useState<number | null>(null);
+  const [isSettingFeatured, setIsSettingFeatured] = useState(false);
+  const [showDraftsOnly, setShowDraftsOnly] = useState(false);
+  const [productQuery, setProductQuery] = useState('');
+  const [catalogError, setCatalogError] = useState('');
+  const [editorError, setEditorError] = useState('');
 
   // Contest Admin States
   const [activeContest, setActiveContest] = useState<Contest | null>(null);
@@ -107,6 +126,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   const [sizes, setSizes] = useState('');
   const [colors, setColors] = useState('');
   const [weightGrams, setWeightGrams] = useState('');
+  const [dimensions, setDimensions] = useState('');
+  const [capacityMl, setCapacityMl] = useState('');
+  const [pieces, setPieces] = useState('');
   const [photos, setPhotos] = useState<string[]>([]);
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -120,6 +142,48 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   useEffect(() => {
     setLocalCategories(categories);
   }, [categories]);
+
+  const loadEditorialCatalog = useCallback(async (signal?: AbortSignal) => {
+    if (!initData) return;
+    setCatalogError('');
+    try {
+      const options = { headers: { 'X-Telegram-Init-Data': initData }, signal };
+      const [catalog, featured] = await Promise.all([
+        fetch('/api/admin/products?limit=1000', options),
+        fetch('/api/admin/products/featured', options),
+      ]);
+      if (!catalog.ok || !featured.ok) throw new Error("Admin katalogi yuklanmadi");
+      const [allProducts, selection]: [Product[], { product_id: number | null }] = await Promise.all([
+        catalog.json(), featured.json(),
+      ]);
+      if (signal?.aborted) return;
+      setEditorialProducts(allProducts);
+      setFeaturedId(selection.product_id);
+    } catch {
+      if (!signal?.aborted) setCatalogError("Katalogni yuklab bo'lmadi. Qaytadan urinib ko'ring.");
+    }
+  }, [initData]);
+
+  useEffect(() => {
+    if (activeAdminSubTab !== 'products') return;
+    const controller = new AbortController();
+    void loadEditorialCatalog(controller.signal);
+    return () => controller.abort();
+  }, [activeAdminSubTab, loadEditorialCatalog]);
+
+  useEffect(() => {
+    const dialog = productDialog.current;
+    if (!isProductModalOpen || !dialog) return;
+    if (!dialog.open) dialog.showModal();
+    dialog.querySelector<HTMLElement>('#product-editor-title')?.focus({ preventScroll: true });
+    return () => dialog.close();
+  }, [isProductModalOpen]);
+
+  const refreshCatalog = () => {
+    void loadEditorialCatalog();
+    onRefreshProducts();
+    onRefreshCategories?.();
+  };
 
   // Load reviews when tab changes
   useEffect(() => {
@@ -501,10 +565,31 @@ export const AdminPage: React.FC<AdminPageProps> = ({
         body: JSON.stringify({ in_stock: !product.in_stock }),
       });
       if (resp.ok) {
-        onRefreshProducts();
+        refreshCatalog();
       }
     } catch (e) {
       console.error(e);
+    }
+  };
+
+  const handleFeatureProduct = async (productId: number | null) => {
+    if (isSettingFeatured) return;
+    setIsSettingFeatured(true);
+    setCatalogError('');
+    try {
+      const response = await fetch('/api/admin/products/featured', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'X-Telegram-Init-Data': initData },
+        body: JSON.stringify({ product_id: productId }),
+      });
+      if (!response.ok) throw new Error(await getAdminError(response, "Tanlovni saqlab bo'lmadi"));
+      setFeaturedId(productId);
+      onRefreshProducts();
+      haptic.notification('success');
+    } catch (error) {
+      setCatalogError(error instanceof Error ? error.message : "Tanlovni saqlab bo'lmadi");
+    } finally {
+      setIsSettingFeatured(false);
     }
   };
 
@@ -519,7 +604,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       if (data.success) {
         alert("✅ Mahsulot kanalga muvaffaqiyatli joylandi! 🌸");
       } else {
-        alert(`⚠️ Xatolik: ${data.error}`);
+        alert(data.detail || data.error || "Kanalga joylashda xatolik yuz berdi.");
       }
     } catch (e) {
       alert("Kanalga joylashda xatolik yuz berdi.");
@@ -535,7 +620,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
         headers: { 'X-Telegram-Init-Data': initData },
       });
       if (resp.ok) {
-        onRefreshProducts();
+        refreshCatalog();
       }
     } catch (e) {
       console.error(e);
@@ -544,7 +629,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || photos.length >= 15 || isUploadingPhoto) return;
+    e.target.value = '';
 
     setIsUploadingPhoto(true);
     haptic.impact('light');
@@ -561,7 +647,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
 
       if (resp.ok) {
         const data = await resp.json();
-        setPhotos((prev) => [...prev, data.file_id]);
+        setPhotos((prev) => prev.length < 15 ? [...prev, data.file_id] : prev);
         haptic.notification('success');
       } else {
         alert("Rasm yuklashda xatolik yuz berdi.");
@@ -574,6 +660,16 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     }
   };
 
+  const movePhoto = (index: number, destination: number) => {
+    setPhotos((current) => {
+      if (destination < 0 || destination >= current.length || destination === index) return current;
+      const reordered = [...current];
+      const [photo] = reordered.splice(index, 1);
+      reordered.splice(destination, 0, photo);
+      return reordered;
+    });
+  };
+
   const openAddModal = () => {
     setEditingProduct(null);
     setTitle('');
@@ -584,7 +680,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     setSizes('');
     setColors('');
     setWeightGrams('');
+    setDimensions('');
+    setCapacityMl('');
+    setPieces('');
     setPhotos([]);
+    setEditorError('');
     setIsProductModalOpen(true);
   };
 
@@ -598,28 +698,50 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     setSizes(p.sizes?.join(', ') || '');
     setColors(p.colors?.join(', ') || '');
     setWeightGrams(p.weight_grams ? p.weight_grams.toString() : '');
+    setDimensions(p.dimensions || '');
+    setCapacityMl(p.capacity_ml?.toString() || '');
+    setPieces(p.pieces?.toString() || '');
     setPhotos(p.photos || []);
+    setEditorError('');
     setIsProductModalOpen(true);
   };
 
-  const handleSaveProduct = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!title.trim() || !price.trim()) return;
+  const handleSaveProduct = async (asDraft: boolean) => {
+    if (isSubmitting || isUploadingPhoto) return;
+    setEditorError('');
+    const productTitle = title.trim() || (asDraft ? 'Yangi mahsulot' : '');
+    const productPrice = Number(price.replace(/[.\s]/g, ''));
+    if (productTitle.length < 2) {
+      setEditorError("Mahsulot nomini kiriting.");
+      return;
+    }
+    if (!Number.isSafeInteger(productPrice) || productPrice < 0 || (!asDraft && productPrice === 0)) {
+      setEditorError("Mahsulot narxini so'mda butun son bilan kiriting.");
+      return;
+    }
+    if (!asDraft && (!editingProduct || editingProduct.is_draft) && !photos.length) {
+      setEditorError("E'lon qilish uchun mahsulot rasmini qo'shing.");
+      return;
+    }
 
     setIsSubmitting(true);
     haptic.impact('medium');
 
     const payload = {
-      title: title.trim(),
+      title: productTitle,
       description: description.trim(),
-      price: parseInt(price.replace(/\D/g, '') || '0'),
+      price: productPrice,
       old_price: oldPrice ? parseInt(oldPrice.replace(/\D/g, '') || '0') : null,
       category: category,
       photos: photos,
-      sizes: sizes ? sizes.split(',').map((s) => s.trim()).filter(Boolean) : [],
+      sizes: category === 'idish' ? ['Standart'] : sizes.split(',').map((s) => s.trim()).filter(Boolean),
       colors: colors ? colors.split(',').map((c) => c.trim()).filter(Boolean) : [],
       weight_grams: weightGrams ? parseInt(weightGrams.replace(/\D/g, '') || '0') : null,
+      dimensions: dimensions.trim() || null,
+      capacity_ml: capacityMl ? Number(capacityMl) : null,
+      pieces: pieces ? Number(pieces) : null,
       in_stock: editingProduct ? editingProduct.in_stock : true,
+      is_draft: asDraft,
     };
 
     try {
@@ -637,12 +759,13 @@ export const AdminPage: React.FC<AdminPageProps> = ({
 
       if (resp.ok) {
         setIsProductModalOpen(false);
-        onRefreshProducts();
+        refreshCatalog();
         haptic.notification('success');
+      } else {
+        setEditorError(await getAdminError(resp, "Ma'lumotlarni tekshirib qayta saqlang."));
       }
-    } catch (e) {
-      console.error(e);
-      alert("Saqlashda xatolik yuz berdi.");
+    } catch {
+      setEditorError("Saqlashda xatolik yuz berdi. Qaytadan urinib ko'ring.");
     } finally {
       setIsSubmitting(false);
     }
@@ -692,6 +815,14 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       setIsBroadcasting(false);
     }
   };
+
+  const adminProducts = editorialProducts ?? products;
+  const featuredProduct = adminProducts.find((product) => product.id === featuredId);
+  const query = productQuery.trim().toLocaleLowerCase();
+  const visibleProducts = adminProducts.filter((product) => (
+    (!showDraftsOnly || product.is_draft)
+    && (!query || [product.title, product.category, `#${product.id}`].some((value) => value.toLocaleLowerCase().includes(query)))
+  ));
 
   return (
     <div className="pb-32 px-4 max-w-md mx-auto">
@@ -792,64 +923,122 @@ export const AdminPage: React.FC<AdminPageProps> = ({
             <span>{t.addNewProduct}</span>
           </button>
 
+          <div className="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-sakura-pink/30 bg-sakura-cream p-3 dark:bg-sakura-darkcardsoft">
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-sakura-darkrose dark:text-sakura-pink">Kun mahsuloti</p>
+              <p className="truncate text-sm font-semibold text-sakura-plum dark:text-white">
+                {featuredProduct?.title ?? (featuredId ? `Mahsulot #${featuredId}` : 'Tanlanmagan')}
+              </p>
+              {featuredProduct && (!featuredProduct.in_stock || featuredProduct.is_draft) && (
+                <p className="text-xs text-sakura-plum/80 dark:text-sakura-blush">Hozir bosh sahifada ko'rinmayapti</p>
+              )}
+            </div>
+            {featuredId !== null && (
+              <button
+                type="button"
+                onClick={() => void handleFeatureProduct(null)}
+                disabled={isSettingFeatured}
+                className="min-h-10 shrink-0 rounded-lg px-2 text-xs font-semibold text-sakura-darkrose disabled:opacity-60 dark:text-sakura-pink"
+              >
+                Tanlovni olib tashlash
+              </button>
+            )}
+          </div>
+
+          <div className="mb-3 flex items-center gap-2">
+            <label className="flex min-h-11 flex-1 items-center gap-2 rounded-xl border border-sakura-pink/40 bg-white px-3 dark:bg-sakura-darkcard">
+              <Search size={16} className="shrink-0 text-sakura-rose" />
+              <input
+                type="search"
+                aria-label="Katalogda qidirish"
+                placeholder="Nomi, toifasi yoki #ID"
+                value={productQuery}
+                onChange={(event) => setProductQuery(event.target.value)}
+                className="min-w-0 flex-1 bg-transparent py-2 text-sm text-sakura-plum outline-none dark:text-white"
+              />
+            </label>
+            <button
+              type="button"
+              aria-pressed={showDraftsOnly}
+              onClick={() => setShowDraftsOnly((active) => !active)}
+              className={`min-h-11 rounded-xl px-3 text-xs font-semibold ${showDraftsOnly ? 'bg-sakura-darkrose text-white' : 'border border-sakura-pink/40 text-sakura-plum dark:text-sakura-blush'}`}
+            >
+              Qoralamalar
+            </button>
+          </div>
+          {catalogError && (
+            <div role="alert" className="mb-3 flex items-center justify-between gap-2 rounded-lg bg-rose-50 p-2 text-sm text-rose-900 dark:bg-sakura-darkcardsoft dark:text-sakura-pink">
+              <span>{catalogError}</span>
+              <button type="button" onClick={() => void loadEditorialCatalog()} className="shrink-0 p-2 font-semibold">
+                Qayta yuklash
+              </button>
+            </div>
+          )}
+
           <div className="flex flex-col gap-2.5">
-            {products.map((p) => (
+            {visibleProducts.map((p) => (
               <div
                 key={p.id}
-                className="p-3 rounded-2xl bg-white/90 dark:bg-sakura-darkcard/90 backdrop-blur-md border border-sakura-pink/20 shadow-xs flex items-center gap-3"
+                className="rounded-2xl border border-sakura-pink/20 bg-white px-3 pt-3 dark:bg-sakura-darkcard"
               >
-                <div className="w-14 h-14 rounded-xl overflow-hidden shrink-0 bg-sakura-blush">
-                  <img src={getMediaUrl(p.photos?.[0])} alt="" className="w-full h-full object-cover" />
-                </div>
-
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[10px] font-bold text-sakura-rose uppercase">#{p.category}</span>
-                    <span className="text-xs font-bold truncate">{p.title}</span>
+                <div className="flex items-center gap-3">
+                  <div className="h-14 w-12 shrink-0 overflow-hidden rounded-lg bg-sakura-blush">
+                    {p.photos?.[0] ? (
+                      <img src={getMediaUrl(p.photos[0])} alt="" className="h-full w-full object-cover" loading="lazy" />
+                    ) : (
+                      <ImageIcon className="m-auto mt-4 text-sakura-darkrose" size={18} />
+                    )}
                   </div>
-                  <span className="text-xs font-black text-sakura-rose block mt-0.5">
-                    {formatPrice(p.price)}
-                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-bold text-sakura-plum dark:text-white">{p.title}</p>
+                    <p className="truncate text-xs text-sakura-plum/65 dark:text-sakura-blush">{categories.find((category) => category.slug === p.category)?.name ?? p.category}</p>
+                    <p className="text-sm font-semibold tabular-nums text-sakura-darkrose dark:text-sakura-pink">
+                      {p.price > 0 ? formatPrice(p.price) : 'Narx kiritilmagan'}
+                    </p>
+                  </div>
+                  {p.is_draft ? (
+                    <span className="rounded-lg bg-sakura-cream px-2 py-1 text-xs font-semibold text-sakura-darkrose dark:bg-sakura-darkcardsoft dark:text-sakura-pink">Qoralama</span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleStock(p)}
+                      aria-label={p.in_stock ? `${p.title} — sotilgan deb belgilash` : `${p.title} — mavjud deb belgilash`}
+                      className={`min-h-10 rounded-lg px-2 text-xs font-semibold ${p.in_stock ? 'text-emerald-800 dark:text-emerald-300' : 'text-sakura-plum/70 dark:text-sakura-blush'}`}
+                    >
+                      {p.in_stock ? 'Mavjud' : 'Sotilgan'}
+                    </button>
+                  )}
                 </div>
 
-                {/* Quick Stock Toggle */}
-                <button
-                  onClick={() => handleToggleStock(p)}
-                  className={`px-2.5 py-1 rounded-xl text-[10px] font-extrabold whitespace-nowrap active:scale-90 transition-transform ${
-                    p.in_stock
-                      ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400'
-                      : 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-400'
-                  }`}
-                >
-                  {p.in_stock ? 'Mavjud ✅' : 'Sotildi ❌'}
-                </button>
-
-                {/* Actions: Post to Channel / Edit / Delete */}
-                <div className="flex items-center gap-1">
-                  <button
-                    onClick={() => handlePostToChannel(p.id)}
-                    title="Kanalga joylash"
-                    className="p-1.5 rounded-lg text-sakura-plum/60 hover:text-sakura-rose"
-                  >
-                    <Share2 className="w-4 h-4" />
+                <div className="mt-2 flex items-center border-t border-sakura-pink/20">
+                  <button type="button" onClick={() => openEditModal(p)} className="flex min-h-11 flex-1 items-center gap-1.5 text-left text-xs font-semibold text-sakura-darkrose dark:text-sakura-pink">
+                    <Edit2 size={15} /> {p.is_draft ? 'Qoralamani ochish' : 'Tahrirlash'}
                   </button>
-                  <button
-                    onClick={() => openEditModal(p)}
-                    title="Tahrirlash"
-                    className="p-1.5 rounded-lg text-sakura-plum/60 hover:text-sakura-rose"
-                  >
-                    <Edit2 className="w-4 h-4" />
-                  </button>
-                  <button
-                    onClick={() => handleDeleteProduct(p.id)}
-                    title="O'chirish"
-                    className="p-1.5 rounded-lg text-sakura-plum/60 hover:text-rose-500"
-                  >
-                    <Trash2 className="w-4 h-4" />
+                  {!p.is_draft && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void handleFeatureProduct(featuredId === p.id ? null : p.id)}
+                        disabled={isSettingFeatured || (!p.in_stock && featuredId !== p.id)}
+                        aria-pressed={featuredId === p.id}
+                        aria-label="Kun mahsuloti"
+                        title="Kun mahsuloti"
+                        className="grid h-11 w-11 place-items-center rounded-lg text-sakura-darkrose disabled:opacity-40 dark:text-sakura-pink"
+                      >
+                        <Star size={18} fill={featuredId === p.id ? 'currentColor' : 'none'} />
+                      </button>
+                      <button type="button" onClick={() => void handlePostToChannel(p.id)} aria-label="Kanalga joylash" title="Kanalga joylash" className="grid h-11 w-11 place-items-center rounded-lg text-sakura-plum/75 dark:text-sakura-blush">
+                        <Share2 size={17} />
+                      </button>
+                    </>
+                  )}
+                  <button type="button" onClick={() => void handleDeleteProduct(p.id)} aria-label="Mahsulotni o'chirish" title="Mahsulotni o'chirish" className="grid h-11 w-11 place-items-center rounded-lg text-sakura-plum/65 hover:text-rose-700 dark:text-sakura-blush">
+                    <Trash2 size={17} />
                   </button>
                 </div>
               </div>
             ))}
+            {visibleProducts.length === 0 && <p className="py-6 text-center text-sm text-sakura-plum/75 dark:text-sakura-blush">Mahsulot topilmadi</p>}
           </div>
         </div>
       )}
@@ -1486,159 +1675,129 @@ export const AdminPage: React.FC<AdminPageProps> = ({
 
       {/* ================= ADD/EDIT PRODUCT MODAL ================= */}
       {isProductModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="w-full max-w-sm bg-white dark:bg-sakura-darkcard rounded-3xl p-5 shadow-sakura-lg border border-sakura-pink/40 animate-scale-in my-8 max-h-[90vh] overflow-y-auto">
-            <h3 className="text-base font-black text-sakura-plum dark:text-white mb-3">
+        <dialog
+          ref={productDialog}
+          aria-labelledby="product-editor-title"
+          onCancel={(event) => {
+            event.preventDefault();
+            if (!isSubmitting && !isUploadingPhoto) setIsProductModalOpen(false);
+          }}
+          className="fixed inset-x-0 bottom-0 top-auto m-auto mb-0 max-h-[calc(100dvh-1rem)] w-[calc(100%_-_1rem)] max-w-md overflow-y-auto rounded-t-3xl border border-sakura-pink/30 bg-white px-4 pt-5 text-sakura-plum shadow-sakura-lg backdrop:bg-black/60 backdrop:backdrop-blur-sm dark:bg-sakura-darkcard dark:text-white sm:inset-0 sm:m-auto sm:rounded-3xl"
+        >
+            <h3 id="product-editor-title" tabIndex={-1} className="mb-4 text-lg font-bold text-sakura-plum focus:outline-none dark:text-white">
               {editingProduct ? 'Mahsulotni tahrirlash' : t.addNewProduct}
             </h3>
 
-            <form onSubmit={handleSaveProduct} className="flex flex-col gap-2.5 text-xs">
-              {/* Photo Upload from Phone Gallery */}
-              <div>
-                <label className="font-bold block mb-1">{t.uploadPhoto}</label>
-                <div className="flex gap-2 items-center flex-wrap">
-                  {photos.map((p, idx) => (
-                    <div key={idx} className="relative w-14 h-14 rounded-xl overflow-hidden bg-sakura-blush">
-                      <img src={getMediaUrl(p)} alt="" className="w-full h-full object-cover" />
-                      <button
-                        type="button"
-                        onClick={() => setPhotos(photos.filter((_, i) => i !== idx))}
-                        className="absolute top-0 right-0 bg-red-500 text-white text-[9px] w-4 h-4 flex items-center justify-center rounded-bl"
-                      >
-                        ✕
-                      </button>
+            <form
+              className="space-y-4 text-sm"
+              onSubmit={(event) => { event.preventDefault(); void handleSaveProduct(false); }}
+            >
+              <section aria-labelledby="product-editor-photos">
+                <h4 id="product-editor-photos" className="mb-2 font-semibold">Mahsulot rasmlari</h4>
+                <div className="flex gap-2 overflow-x-auto pb-2">
+                  {photos.map((photo, index) => (
+                    <div key={`${photo}-${index}`} className="w-28 shrink-0 overflow-hidden rounded-xl border border-sakura-pink/35">
+                      <div className="relative aspect-[4/5] bg-sakura-blush">
+                        <img src={getMediaUrl(photo)} alt={`Mahsulot rasmi ${index + 1}`} className="h-full w-full object-cover" />
+                        {index === 0 && <span className="absolute left-1 top-1 rounded bg-white px-1.5 py-0.5 text-xs font-semibold text-sakura-darkrose">Muqova</span>}
+                      </div>
+                      <div className="flex justify-between">
+                        <button type="button" onClick={() => movePhoto(index, index - 1)} disabled={index === 0} aria-label={`${index + 1}-rasmni oldinga ko'chirish`} className="grid h-10 w-9 place-items-center text-sakura-plum disabled:opacity-30 dark:text-sakura-blush"><ArrowLeft size={15} /></button>
+                        <button type="button" onClick={() => movePhoto(index, index + 1)} disabled={index === photos.length - 1} aria-label={`${index + 1}-rasmni keyinga ko'chirish`} className="grid h-10 w-9 place-items-center text-sakura-plum disabled:opacity-30 dark:text-sakura-blush"><ArrowRight size={15} /></button>
+                        <button type="button" onClick={() => setPhotos((current) => current.filter((_, imageIndex) => imageIndex !== index))} aria-label={`${index + 1}-rasmni olib tashlash`} className="grid h-10 w-9 place-items-center text-sakura-darkrose dark:text-sakura-pink"><Trash2 size={15} /></button>
+                      </div>
+                      {index !== 0 && <button type="button" onClick={() => movePhoto(index, 0)} className="min-h-9 w-full border-t border-sakura-pink/20 text-xs font-semibold text-sakura-darkrose dark:text-sakura-pink">Muqova qilish</button>}
                     </div>
                   ))}
 
-                  <label className="w-14 h-14 rounded-xl border-2 border-dashed border-sakura-rose/50 flex flex-col items-center justify-center text-sakura-rose cursor-pointer hover:bg-sakura-blush/30">
-                    <Upload className="w-4 h-4" />
-                    <span className="text-[8px] mt-0.5">{isUploadingPhoto ? '...' : '+ Foto'}</span>
+                  {photos.length < 15 && (
+                    <label className="flex min-h-28 w-28 shrink-0 cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-sakura-darkrose/50 text-center text-xs font-semibold text-sakura-darkrose focus-within:ring-2 focus-within:ring-sakura-rose dark:text-sakura-pink">
+                    <Upload size={19} />
+                    <span>{isUploadingPhoto ? 'Yuklanmoqda…' : 'Rasm qo‘shish'}</span>
                     <input
                       type="file"
                       accept="image/*"
-                      className="hidden"
+                      className="sr-only"
                       onChange={handlePhotoUpload}
                       disabled={isUploadingPhoto}
                     />
+                    </label>
+                  )}
+                </div>
+              </section>
+
+              <label className="block space-y-1.5 font-semibold">
+                <span>Mahsulot nomi</span>
+                <input type="text" required minLength={2} maxLength={255} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Oq chinni likopcha" className={EDITOR_FIELD} />
+              </label>
+
+              <div className="grid grid-cols-2 gap-3">
+                <label className="min-w-0 space-y-1.5 font-semibold">
+                  <span>Yangi narxi (so‘m)</span>
+                  <input type="text" inputMode="numeric" value={price} onChange={(event) => setPrice(event.target.value)} placeholder="99 000" className={EDITOR_FIELD} />
+                </label>
+                <label className="min-w-0 space-y-1.5 font-semibold">
+                  <span>Eski narxi (so‘m)</span>
+                  <input type="text" inputMode="numeric" value={oldPrice} onChange={(event) => setOldPrice(event.target.value)} className={EDITOR_FIELD} />
+                </label>
+                <label className="min-w-0 space-y-1.5 font-semibold">
+                  <span>Toifa</span>
+                  <select value={category} onChange={(event) => setCategory(event.target.value)} className={EDITOR_FIELD}>
+                    {categories.filter((entry) => entry.slug !== 'idish').map((c) => <option key={c.slug} value={c.slug}>{c.name}</option>)}
+                    <option value="idish">Idish-tovoq</option>
+                  </select>
+                </label>
+                <label className="min-w-0 space-y-1.5 font-semibold">
+                  <span>Og‘irligi (g)</span>
+                  <input type="number" min={0} max={100000} inputMode="numeric" value={weightGrams} onChange={(event) => setWeightGrams(event.target.value)} className={EDITOR_FIELD} />
+                </label>
+              </div>
+
+              {category === 'idish' ? (
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="col-span-2 space-y-1.5 font-semibold">
+                    <span>O‘lchami yoki diametri</span>
+                    <input type="text" maxLength={80} value={dimensions} onChange={(event) => setDimensions(event.target.value)} placeholder="Ø 24 sm" className={EDITOR_FIELD} />
+                  </label>
+                  <label className="min-w-0 space-y-1.5 font-semibold">
+                    <span>Sig‘imi (ml)</span>
+                    <input type="number" min={1} max={100000} inputMode="numeric" value={capacityMl} onChange={(event) => setCapacityMl(event.target.value)} className={EDITOR_FIELD} />
+                  </label>
+                  <label className="min-w-0 space-y-1.5 font-semibold">
+                    <span>To‘plamdagi dona</span>
+                    <input type="number" min={1} max={1000} inputMode="numeric" value={pieces} onChange={(event) => setPieces(event.target.value)} className={EDITOR_FIELD} />
                   </label>
                 </div>
-              </div>
+              ) : (
+                <label className="block space-y-1.5 font-semibold">
+                  <span>Razmerlar</span>
+                  <input type="text" value={sizes} onChange={(event) => setSizes(event.target.value)} placeholder="S, M, L" className={EDITOR_FIELD} />
+                </label>
+              )}
 
-              <div>
-                <label className="font-bold block mb-1">Nomi</label>
-                <input
-                  type="text"
-                  required
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="Masalan: Vintage Pushti Jempir 🌸"
-                  className="w-full p-2.5 rounded-xl bg-sakura-cream dark:bg-sakura-darkcardsoft border border-sakura-pink/40"
-                />
-              </div>
+              <label className="block space-y-1.5 font-semibold">
+                <span>Ranglar</span>
+                <input type="text" value={colors} onChange={(event) => setColors(event.target.value)} placeholder="Pushti, oq" className={EDITOR_FIELD} />
+              </label>
+              <label className="block space-y-1.5 font-semibold">
+                <span>Tavsif</span>
+                <textarea rows={3} maxLength={5000} value={description} onChange={(event) => setDescription(event.target.value)} className={EDITOR_FIELD} />
+              </label>
 
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="font-bold block mb-1">Narxi (so'm)</label>
-                  <input
-                    type="text"
-                    required
-                    value={price}
-                    onChange={(e) => setPrice(e.target.value)}
-                    placeholder="99000"
-                    className="w-full p-2.5 rounded-xl bg-sakura-cream dark:bg-sakura-darkcardsoft border border-sakura-pink/40"
-                  />
+              <div className="sticky bottom-0 border-t border-sakura-pink/25 bg-white pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] dark:bg-sakura-darkcard">
+                <div role="alert" className={editorError ? 'mb-2 text-sm text-rose-800 dark:text-sakura-pink' : 'sr-only'}>{editorError}</div>
+                <div className="flex gap-2">
+                  <button type="button" onClick={() => setIsProductModalOpen(false)} disabled={isSubmitting || isUploadingPhoto} className="min-h-11 rounded-xl px-2 text-xs font-semibold text-sakura-plum dark:text-sakura-blush">{t.cancel}</button>
+                  {(!editingProduct || editingProduct.is_draft) && (
+                    <button type="button" onClick={() => void handleSaveProduct(true)} disabled={isSubmitting || isUploadingPhoto} className="min-h-11 flex-1 rounded-xl border border-sakura-pink/50 px-2 text-xs font-bold text-sakura-darkrose disabled:opacity-60 dark:text-sakura-pink">Qoralamani saqlash</button>
+                  )}
+                  <button type="submit" disabled={isSubmitting || isUploadingPhoto} className="min-h-11 flex-1 rounded-xl bg-sakura-darkrose px-2 text-sm font-semibold text-white disabled:opacity-60">
+                    {isSubmitting ? 'Saqlanmoqda…' : editingProduct && !editingProduct.is_draft ? t.save : "Katalogda e'lon qilish"}
+                  </button>
                 </div>
-                <div>
-                  <label className="font-bold block mb-1">Eski narx (aksiya)</label>
-                  <input
-                    type="text"
-                    value={oldPrice}
-                    onChange={(e) => setOldPrice(e.target.value)}
-                    placeholder="120000"
-                    className="w-full p-2.5 rounded-xl bg-sakura-cream dark:bg-sakura-darkcardsoft border border-sakura-pink/40"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="font-bold block mb-1">Kategoriya</label>
-                  <select
-                    value={category}
-                    onChange={(e) => setCategory(e.target.value)}
-                    className="w-full p-2.5 rounded-xl bg-sakura-cream dark:bg-sakura-darkcardsoft border border-sakura-pink/40 font-bold"
-                  >
-                    {categories.map((c) => (
-                      <option key={c.slug} value={c.slug}>
-                        #{c.slug} {c.emoji}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="font-bold block mb-1">Og'irligi (gramm)</label>
-                  <input
-                    type="text"
-                    value={weightGrams}
-                    onChange={(e) => setWeightGrams(e.target.value)}
-                    placeholder="350"
-                    className="w-full p-2.5 rounded-xl bg-sakura-cream dark:bg-sakura-darkcardsoft border border-sakura-pink/40"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="font-bold block mb-1">O'lchamlar (vergul bilan)</label>
-                <input
-                  type="text"
-                  value={sizes}
-                  onChange={(e) => setSizes(e.target.value)}
-                  placeholder="S, M, L"
-                  className="w-full p-2.5 rounded-xl bg-sakura-cream dark:bg-sakura-darkcardsoft border border-sakura-pink/40"
-                />
-              </div>
-
-              <div>
-                <label className="font-bold block mb-1">Ranglar (vergul bilan)</label>
-                <input
-                  type="text"
-                  value={colors}
-                  onChange={(e) => setColors(e.target.value)}
-                  placeholder="Pushti 🌸, Oq 🤍"
-                  className="w-full p-2.5 rounded-xl bg-sakura-cream dark:bg-sakura-darkcardsoft border border-sakura-pink/40"
-                />
-              </div>
-
-              <div>
-                <label className="font-bold block mb-1">Tavsif</label>
-                <textarea
-                  rows={2}
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Yumshoq, qulay va aesthetic..."
-                  className="w-full p-2.5 rounded-xl bg-sakura-cream dark:bg-sakura-darkcardsoft border border-sakura-pink/40 resize-none"
-                />
-              </div>
-
-              <div className="flex gap-2 mt-2">
-                <button
-                  type="button"
-                  onClick={() => setIsProductModalOpen(false)}
-                  className="flex-1 py-2.5 rounded-xl border border-sakura-pink/30 font-bold"
-                >
-                  {t.cancel}
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSubmitting}
-                  className="flex-1 py-2.5 rounded-xl bg-sakura-rose text-white font-black shadow-sakura"
-                >
-                  {isSubmitting ? 'Saqlanmoqda...' : t.save}
-                </button>
               </div>
             </form>
-          </div>
-        </div>
+        </dialog>
       )}
 
       {/* ================= CREATE CONTEST MODAL ================= */}

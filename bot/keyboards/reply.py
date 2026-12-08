@@ -84,6 +84,7 @@ def get_admin_main_keyboard() -> InlineKeyboardMarkup:
             InlineKeyboardButton(text="📦 Mahsulotlar", callback_data="admin_list_products"),
             InlineKeyboardButton(text="🗂 Kategoriyalar", callback_data="admin_categories"),
         ],
+        [InlineKeyboardButton(text="Qoralamalar", callback_data="admin_list_drafts")],
         [
             InlineKeyboardButton(text="⭐ Fikrlar", callback_data="admin_reviews"),
             InlineKeyboardButton(text="🧾 Buyurtmalar", callback_data="admin_orders"),

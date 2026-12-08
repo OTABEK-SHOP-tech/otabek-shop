@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { Product, Category, CartSummary, ShopSettings, Review, TelegramUser } from './types';
+import React, { useState, useEffect, useRef } from 'react';
+import { Product, Category, CartItem, CartSummary, ShopSettings, Review, TelegramUser } from './types';
 import { Header } from './components/Header';
 import { BottomNav, TabType } from './components/BottomNav';
 import { HomePage } from './pages/HomePage';
@@ -11,12 +11,68 @@ import { SettingsPage } from './pages/SettingsPage';
 import { AdminPage } from './pages/AdminPage';
 import { ContestPage } from './pages/ContestPage';
 import { Language, translations } from './i18n';
-import { getTelegramWebApp, initTelegramApp, haptic } from './utils/telegram';
+import { getTelegramWebApp, initTelegramApp } from './utils/telegram';
+import { getCategoryName } from './utils/categoryNames';
+import { formatPrice } from './utils/format';
+
+const catalogPageSize = 100;
+const initialVisibleCount = 12;
+const validTabs = new Set<TabType>(['home', 'wishlist', 'bag', 'settings', 'contest', 'reviews', 'admin']);
+
+async function fetchCatalogProducts(): Promise<Product[] | null> {
+  const products = new Map<number, Product>();
+  let offset = 0;
+
+  try {
+    for (;;) {
+      const response = await fetch(`/api/products?limit=${catalogPageSize}&offset=${offset}`);
+      if (!response.ok) return null;
+
+      const page: Product[] = await response.json();
+      if (!Array.isArray(page)) return null;
+
+      const previousCount = products.size;
+      for (const product of page) products.set(product.id, product);
+      if (page.length < catalogPageSize || products.size === previousCount) return [...products.values()];
+      offset += page.length;
+    }
+  } catch {
+    return null;
+  }
+}
+
+function readDisplayPreference(key: string): boolean {
+  try {
+    return localStorage.getItem(key) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function previewCart(items: CartItem[]): CartSummary {
+  const subtotal = items.reduce((total, item) => total + item.item_total, 0);
+  return {
+    items,
+    total_items: items.reduce((total, item) => total + item.qty, 0),
+    subtotal,
+    formatted_subtotal: formatPrice(subtotal),
+    estimated_cargo: 0,
+    formatted_estimated_cargo: '',
+    grand_total: subtotal,
+    formatted_grand_total: formatPrice(subtotal),
+  };
+}
+
+function changePreviewQuantity(item: CartItem, quantity: number): CartItem {
+  const itemTotal = item.product_price * quantity;
+  return { ...item, qty: quantity, item_total: itemTotal, formatted_item_total: formatPrice(itemTotal) };
+}
 
 export const App: React.FC = () => {
   const [lang, setLang] = useState<Language>('uz');
   const [currentTab, setCurrentTab] = useState<TabType>('home');
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+  const previousScrollTop = useRef(0);
 
   // Shop Data
   const [products, setProducts] = useState<Product[]>([]);
@@ -50,21 +106,47 @@ export const App: React.FC = () => {
   // Filters & Visuals
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
-  const [petalsEnabled, setPetalsEnabled] = useState(true);
-  const [reducedMotion, setReducedMotion] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(initialVisibleCount);
+  const [petalsEnabled, setPetalsEnabled] = useState(() => readDisplayPreference('moonlight_petals'));
+  const [reducedMotion, setReducedMotion] = useState(() => readDisplayPreference('moonlight_reduce_motion'));
   const [loading, setLoading] = useState(true);
-  const [appLaunched, setAppLaunched] = useState(false);
+  const [catalogError, setCatalogError] = useState(false);
 
-  // Safety cleanup: dismantle launch animation class after 450ms to release GPU layer
-  // and prevent persistent containing-block trapping for position: fixed elements
   useEffect(() => {
-    const timer = setTimeout(() => {
-      setAppLaunched(true);
-    }, 450);
-    return () => clearTimeout(timer);
-  }, []);
+    try {
+      localStorage.setItem('moonlight_petals', String(petalsEnabled));
+      localStorage.setItem('moonlight_reduce_motion', String(reducedMotion));
+    } catch {}
+  }, [petalsEnabled, reducedMotion]);
 
   const t = translations[lang];
+
+  const changeTab = (tab: TabType) => {
+    if (tab === currentTab) return;
+    setCurrentTab(tab);
+    window.scrollTo(0, 0);
+  };
+
+  const openProduct = (product: Product) => {
+    previousScrollTop.current = window.scrollY;
+    setSelectedProduct(product);
+    window.scrollTo(0, 0);
+  };
+
+  const closeProduct = () => {
+    setSelectedProduct(null);
+    requestAnimationFrame(() => window.scrollTo(0, previousScrollTop.current));
+  };
+
+  const changeSearch = (query: string) => {
+    setVisibleCount(initialVisibleCount);
+    setSearchQuery(query);
+  };
+
+  const changeCategory = (slug: string | null) => {
+    setVisibleCount(initialVisibleCount);
+    setSelectedCategory(slug);
+  };
 
   // Instant 0ms cache hydration so Mini App opens with zero blank/loading delay
   useEffect(() => {
@@ -137,7 +219,7 @@ export const App: React.FC = () => {
       tgStartParam;
     const tabParam = urlParams.get('tab') as TabType;
 
-    if (tabParam) {
+    if (tabParam && validTabs.has(tabParam)) {
       setCurrentTab(tabParam);
     }
 
@@ -151,10 +233,9 @@ export const App: React.FC = () => {
 
     if (selectedProduct) {
       tg.BackButton.show();
-      const handleBack = () => setSelectedProduct(null);
-      tg.BackButton.onClick(handleBack);
+      tg.BackButton.onClick(closeProduct);
       return () => {
-        tg.BackButton.offClick(handleBack);
+        tg.BackButton.offClick(closeProduct);
         tg.BackButton.hide();
       };
     } else {
@@ -170,7 +251,7 @@ export const App: React.FC = () => {
       ? { 'X-Telegram-Init-Data': rawInitData }
       : {};
 
-    const safeFetch = async (url: string, headers?: Record<string, string>) => {
+    const safeFetch = async <T,>(url: string, headers?: Record<string, string>): Promise<T | null> => {
       try {
         const res = await fetch(url, headers ? { headers } : undefined);
         if (res.ok) {
@@ -194,15 +275,17 @@ export const App: React.FC = () => {
         wishData,
         adminData,
       ] = await Promise.all([
-        safeFetch('/api/settings'),
-        safeFetch('/api/categories'),
-        safeFetch('/api/products'),
-        safeFetch('/api/products/hero'),
-        safeFetch('/api/reviews'),
-        rawInitData ? safeFetch('/api/cart', authHeaders) : Promise.resolve(null),
-        rawInitData ? safeFetch('/api/wishlist/ids', authHeaders) : Promise.resolve(null),
-        rawInitData ? safeFetch('/api/admin/stats', authHeaders) : Promise.resolve(null),
+        safeFetch<ShopSettings>('/api/settings'),
+        safeFetch<Category[]>('/api/categories'),
+        fetchCatalogProducts(),
+        safeFetch<Product>('/api/products/hero'),
+        safeFetch<Review[]>('/api/reviews'),
+        rawInitData ? safeFetch<CartSummary>('/api/cart', authHeaders) : Promise.resolve(null),
+        rawInitData ? safeFetch<number[]>('/api/wishlist/ids', authHeaders) : Promise.resolve(null),
+        rawInitData ? safeFetch<unknown>('/api/admin/stats', authHeaders) : Promise.resolve(null),
       ]);
+
+      setCatalogError(prodData === null);
 
       if (settingsData) {
         setShopSettings(settingsData);
@@ -256,9 +339,7 @@ export const App: React.FC = () => {
         }
       }
 
-      if (heroData) {
-        setHeroProduct(heroData);
-      }
+      setHeroProduct(heroData);
 
       if (revData && Array.isArray(revData)) {
         setReviews(revData);
@@ -282,14 +363,26 @@ export const App: React.FC = () => {
     }
   };
 
-  const refreshProducts = async () => {
+  const refreshHero = async () => {
     try {
-      const prodResp = await fetch('/api/products');
-      if (prodResp.ok) {
-        setProducts(await prodResp.json());
-      }
+      const response = await fetch('/api/products/hero');
+      if (response.ok) setHeroProduct(await response.json());
     } catch (e) {
       console.error(e);
+    }
+  };
+
+  const refreshProducts = async () => {
+    if (!products.length) setLoading(true);
+    try {
+      const [catalog] = await Promise.all([fetchCatalogProducts(), refreshHero(), refreshCategories()]);
+      setCatalogError(catalog === null);
+      if (catalog) {
+        setProducts(catalog);
+        try { localStorage.setItem('moonlight_cached_products', JSON.stringify(catalog)); } catch {}
+      }
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -344,37 +437,31 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleAddToCart = async (product: Product, size?: string, color?: string) => {
+  const handleAddToCart = async (product: Product, size?: string, color?: string): Promise<boolean> => {
     if (!initData) {
-      // Mock cart update for browser preview
-      const newItem = {
-        id: Date.now(),
-        product_id: product.id,
-        product_title: product.title,
-        product_price: product.price,
-        product_photo: product.photos?.[0],
-        size,
-        color,
-        qty: 1,
-        weight_grams: product.weight_grams,
-        item_total: product.price,
-        formatted_item_total: `${product.price.toLocaleString()} so'm`,
-      };
-      setCart((prev) => {
-        const items = prev ? [...prev.items, newItem] : [newItem];
-        const subtotal = items.reduce((acc, it) => acc + it.item_total, 0);
-        return {
-          items,
-          total_items: items.length,
-          subtotal,
-          formatted_subtotal: `${subtotal.toLocaleString()} so'm`,
-          estimated_cargo: 24000,
-          formatted_estimated_cargo: "24.000 so'm",
-          grand_total: subtotal + 24000,
-          formatted_grand_total: `${(subtotal + 24000).toLocaleString()} so'm`,
+      if (!product.in_stock) return false;
+      setCart((previous) => {
+        const items = previous?.items || [];
+        const existing = items.find((item) => item.product_id === product.id && item.size === size && item.color === color);
+        if (existing) {
+          return previewCart(items.map((item) => item.id === existing.id ? changePreviewQuantity(item, item.qty + 1) : item));
+        }
+        const newItem: CartItem = {
+          id: Math.max(0, ...items.map(({ id }) => id)) + 1,
+          product_id: product.id,
+          product_title: product.title,
+          product_price: product.price,
+          product_photo: product.photos?.[0],
+          size,
+          color,
+          qty: 1,
+          weight_grams: product.weight_grams,
+          item_total: product.price,
+          formatted_item_total: formatPrice(product.price),
         };
+        return previewCart([...items, newItem]);
       });
-      return;
+      return true;
     }
 
     try {
@@ -393,30 +480,20 @@ export const App: React.FC = () => {
       });
       if (resp.ok) {
         setCart(await resp.json());
+        return true;
       }
     } catch (e) {
       console.error(e);
     }
+    return false;
   };
 
   const handleUpdateCartQty = async (itemId: number, newQty: number) => {
     if (!initData) {
       setCart((prev) => {
         if (!prev) return null;
-        const items = prev.items.map((it) =>
-          it.id === itemId
-            ? { ...it, qty: newQty, item_total: it.product_price * newQty }
-            : it
-        );
-        const subtotal = items.reduce((acc, it) => acc + it.item_total, 0);
-        return {
-          ...prev,
-          items,
-          subtotal,
-          formatted_subtotal: `${subtotal.toLocaleString()} so'm`,
-          grand_total: subtotal + prev.estimated_cargo,
-          formatted_grand_total: `${(subtotal + prev.estimated_cargo).toLocaleString()} so'm`,
-        };
+        const items = prev.items.map((item) => item.id === itemId ? changePreviewQuantity(item, newQty) : item);
+        return previewCart(items);
       });
       return;
     }
@@ -442,17 +519,7 @@ export const App: React.FC = () => {
     if (!initData) {
       setCart((prev) => {
         if (!prev) return null;
-        const items = prev.items.filter((it) => it.id !== itemId);
-        const subtotal = items.reduce((acc, it) => acc + it.item_total, 0);
-        return {
-          ...prev,
-          items,
-          total_items: items.length,
-          subtotal,
-          formatted_subtotal: `${subtotal.toLocaleString()} so'm`,
-          grand_total: subtotal + prev.estimated_cargo,
-          formatted_grand_total: `${(subtotal + prev.estimated_cargo).toLocaleString()} so'm`,
-        };
+        return previewCart(prev.items.filter((item) => item.id !== itemId));
       });
       return;
     }
@@ -488,30 +555,30 @@ export const App: React.FC = () => {
     }
   };
 
+  const contentWidth = selectedProduct
+    ? 'max-w-4xl'
+    : currentTab === 'home' || currentTab === 'wishlist'
+      ? 'max-w-5xl'
+      : currentTab === 'bag'
+        ? 'max-w-2xl'
+        : 'max-w-md';
+
   return (
-    <div
-      onAnimationEnd={(e) => {
-        if (e.target === e.currentTarget) {
-          setAppLaunched(true);
-        }
-      }}
-      className={`min-h-screen bg-sakura-cream dark:bg-sakura-darkbg text-sakura-plum dark:text-sakura-blush ${
-        !appLaunched ? 'animate-app-launch' : ''
-      } ${reducedMotion ? 'motion-reduce' : ''}`}
-    >
+    <div className={`min-h-screen bg-shop-paper text-shop-ink dark:bg-sakura-darkbg dark:text-sakura-blush ${reducedMotion ? 'motion-reduce' : ''}`}>
       {/* Main Top Header */}
       {!selectedProduct && (
         <Header
           lang={lang}
           onLanguageChange={setLang}
           searchQuery={searchQuery}
-          onSearchChange={setSearchQuery}
+          onSearchChange={changeSearch}
+          showSearch={currentTab === 'home'}
           petalsEnabled={petalsEnabled && !reducedMotion}
         />
       )}
 
       {/* Main Content Router */}
-      <main className="max-w-md mx-auto">
+      <main className={`mx-auto ${contentWidth}`}>
         {selectedProduct ? (
           <ProductDetailPage
             product={selectedProduct}
@@ -519,7 +586,9 @@ export const App: React.FC = () => {
             isWishlisted={wishlistIds.includes(selectedProduct.id)}
             onToggleWishlist={handleToggleWishlist}
             onAddToCart={handleAddToCart}
-            onBack={() => setSelectedProduct(null)}
+            onBack={closeProduct}
+            language={lang}
+            categoryName={getCategoryName(selectedProduct.category, lang, categories.find(({ slug }) => slug === selectedProduct.category)?.name)}
             t={t}
           />
         ) : (
@@ -531,10 +600,18 @@ export const App: React.FC = () => {
                 heroProduct={heroProduct}
                 wishlistIds={wishlistIds}
                 onToggleWishlist={handleToggleWishlist}
-                onSelectProduct={setSelectedProduct}
+                onSelectProduct={openProduct}
                 searchQuery={searchQuery}
                 selectedCategory={selectedCategory}
-                onSelectCategory={setSelectedCategory}
+                onSelectCategory={changeCategory}
+                onClearSearch={() => changeSearch('')}
+                onOpenContest={() => changeTab('contest')}
+                onOpenReviews={() => changeTab('reviews')}
+                onRetry={() => void refreshProducts()}
+                language={lang}
+                visibleCount={visibleCount}
+                onShowMore={() => setVisibleCount((count) => count + initialVisibleCount)}
+                catalogUnavailable={catalogError && !products.length}
                 t={t}
                 loading={loading}
               />
@@ -544,7 +621,7 @@ export const App: React.FC = () => {
               <ContestPage
                 initData={initData}
                 t={t}
-                onExploreProducts={() => setCurrentTab('home')}
+                onExploreProducts={() => changeTab('home')}
               />
             )}
 
@@ -553,8 +630,9 @@ export const App: React.FC = () => {
                 products={products}
                 wishlistIds={wishlistIds}
                 onToggleWishlist={handleToggleWishlist}
-                onSelectProduct={setSelectedProduct}
-                onExplore={() => setCurrentTab('home')}
+                onSelectProduct={openProduct}
+                onExplore={() => changeTab('home')}
+                language={lang}
                 t={t}
               />
             )}
@@ -569,7 +647,8 @@ export const App: React.FC = () => {
                 onOrderSuccess={() => {
                   setCart(null);
                 }}
-                onContinueShopping={() => setCurrentTab('home')}
+                onContinueShopping={() => changeTab('home')}
+                language={lang}
                 t={t}
                 initData={initData}
               />
@@ -597,6 +676,10 @@ export const App: React.FC = () => {
                 onTogglePetals={() => setPetalsEnabled(!petalsEnabled)}
                 reducedMotion={reducedMotion}
                 onToggleReducedMotion={() => setReducedMotion(!reducedMotion)}
+                customerName={telegramUser?.first_name}
+                onOpenContest={() => changeTab('contest')}
+                onOpenReviews={() => changeTab('reviews')}
+                onOpenAdmin={isAdmin ? () => changeTab('admin') : undefined}
                 t={t}
                 initData={initData}
               />
@@ -621,18 +704,15 @@ export const App: React.FC = () => {
       {!selectedProduct && (
         <BottomNav
           currentTab={currentTab}
-          onTabChange={setCurrentTab}
+          onTabChange={changeTab}
           cartCount={cart?.total_items || 0}
           wishlistCount={wishlistIds.length}
-          isAdmin={isAdmin}
+          navigationLabel={t.navigation}
           labels={{
             home: t.home,
-            contest: t.contest,
             wishlist: t.wishlist,
             bag: t.bag,
-            reviews: t.reviews,
-            settings: t.settings,
-            adminPanel: t.adminPanel,
+            settings: t.profile,
           }}
         />
       )}

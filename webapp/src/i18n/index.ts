@@ -5,6 +5,20 @@ export interface Translations {
   tagline: string;
   searchPlaceholder: string;
   allCategories: string;
+  categoryNavigation: string;
+  navigation: string;
+  catalogTitle: string;
+  searchResults: string;
+  clearSearch: string;
+  noProductsFound: string;
+  searchAgainHint: string;
+  catalogUnavailable: string;
+  tryAgain: string;
+  showMore: string;
+  newBadge: string;
+  hitBadge: string;
+  profile: string;
+  installApp: string;
   newArrivals: string;
   hitProducts: string;
   productOfTheDay: string;
@@ -100,11 +114,25 @@ export const translations: Record<Language, Translations> = {
   uz: {
     shopName: 'Moonlight Chinese Shop',
     tagline: 'Xitoy brendlari & Aesthetic kiyimlar 🌸',
-    searchPlaceholder: 'Mahsulotlarni qidirish... 🎀',
+    searchPlaceholder: 'Mahsulot qidirish',
     allCategories: 'Barchasi',
-    newArrivals: '🆕 Yangi kelganlar',
-    hitProducts: '🔥 Eng ommabop (Hit)',
-    productOfTheDay: 'Kun mahsuloti 🌸',
+    categoryNavigation: 'Mahsulot toifalari',
+    navigation: 'Do‘kon navigatsiyasi',
+    catalogTitle: 'Katalog',
+    searchResults: 'Qidiruv natijalari',
+    clearSearch: 'Qidiruvni tozalash',
+    noProductsFound: 'Mahsulot topilmadi',
+    searchAgainHint: 'Boshqa nom yoki toifa bo‘yicha qidiring.',
+    catalogUnavailable: 'Katalogni yuklab bo‘lmadi',
+    tryAgain: 'Qayta urinish',
+    showMore: 'Yana ko‘rsatish',
+    newBadge: 'Yangi',
+    hitBadge: 'Ommabop',
+    profile: 'Profil',
+    installApp: 'Telefonga o‘rnatish',
+    newArrivals: 'Yangi kelganlar',
+    hitProducts: 'Ommabop mahsulotlar',
+    productOfTheDay: 'Kun mahsuloti',
     soldOut: 'Sotildi',
     inStock: 'Sotuvda mavjud',
     price: 'Narxi',
@@ -115,9 +143,9 @@ export const translations: Record<Language, Translations> = {
     addToBag: "Savatga qo'shish 🛍️",
     addedToBag: "Savatga qo'shildi! 🌸",
     orderNow: "Hoziroq so'rash 💌",
-    wishlist: "Istaklar",
+    wishlist: "Sevimlilar",
     bag: "Savat",
-    home: "Asosiy",
+    home: "Katalog",
     reviews: "Fikrlar",
     settings: "Sozlamalar",
     adminPanel: "Admin",
@@ -131,7 +159,7 @@ export const translations: Record<Language, Translations> = {
     prepaymentTitle: "To'lov",
     locationTitle: "Joylashuv",
     emptyBag: "Savatingiz bo'sh 🌸",
-    emptyBagSubtitle: "Yoqqan kiyimlarni savatga qo'shing va buyurtma bering!",
+    emptyBagSubtitle: "Yoqqan mahsulotlaringizni savatga qo‘shing.",
     emptyWishlist: "Istaklar ro'yxati bo'sh 💗",
     emptyWishlistSubtitle: "O'zingizga yoqqan mahsulotlarga yurakcha bosing!",
     emptyReviews: "Hozircha fikrlar yo'q ⭐️",
@@ -195,11 +223,25 @@ export const translations: Record<Language, Translations> = {
   en: {
     shopName: 'Moonlight Chinese Shop',
     tagline: 'Chinese brand & aesthetic apparel 🌸',
-    searchPlaceholder: 'Search products... 🎀',
+    searchPlaceholder: 'Search products',
     allCategories: 'All',
-    newArrivals: '🆕 New Arrivals',
-    hitProducts: '🔥 Hit Products',
-    productOfTheDay: 'Product of the Day 🌸',
+    categoryNavigation: 'Product categories',
+    navigation: 'Shop navigation',
+    catalogTitle: 'Catalog',
+    searchResults: 'Search results',
+    clearSearch: 'Clear search',
+    noProductsFound: 'No products found',
+    searchAgainHint: 'Try another name or category.',
+    catalogUnavailable: 'The catalog could not be loaded',
+    tryAgain: 'Try again',
+    showMore: 'Show more',
+    newBadge: 'New',
+    hitBadge: 'Popular',
+    profile: 'Profile',
+    installApp: 'Add to home screen',
+    newArrivals: 'New arrivals',
+    hitProducts: 'Popular products',
+    productOfTheDay: 'Product of the day',
     soldOut: 'Sold Out',
     inStock: 'In Stock',
     price: 'Price',
@@ -212,7 +254,7 @@ export const translations: Record<Language, Translations> = {
     orderNow: 'Ask Now 💌',
     wishlist: 'Wishlist',
     bag: 'Bag',
-    home: 'Home',
+    home: 'Catalog',
     reviews: 'Reviews',
     settings: 'Settings',
     adminPanel: 'Admin',
@@ -290,11 +332,25 @@ export const translations: Record<Language, Translations> = {
   ru: {
     shopName: 'Moonlight Chinese Shop',
     tagline: 'Китайские бренды и aesthetic одежда 🌸',
-    searchPlaceholder: 'Поиск товаров... 🎀',
+    searchPlaceholder: 'Поиск товаров',
     allCategories: 'Все',
-    newArrivals: '🆕 Новинки',
-    hitProducts: '🔥 Хиты продаж',
-    productOfTheDay: 'Товар дня 🌸',
+    categoryNavigation: 'Категории товаров',
+    navigation: 'Навигация магазина',
+    catalogTitle: 'Каталог',
+    searchResults: 'Результаты поиска',
+    clearSearch: 'Очистить поиск',
+    noProductsFound: 'Товары не найдены',
+    searchAgainHint: 'Попробуйте другое название или категорию.',
+    catalogUnavailable: 'Не удалось загрузить каталог',
+    tryAgain: 'Повторить',
+    showMore: 'Показать ещё',
+    newBadge: 'Новинка',
+    hitBadge: 'Популярное',
+    profile: 'Профиль',
+    installApp: 'Добавить на главный экран',
+    newArrivals: 'Новинки',
+    hitProducts: 'Популярные товары',
+    productOfTheDay: 'Товар дня',
     soldOut: 'Продано',
     inStock: 'В наличии',
     price: 'Цена',
@@ -307,7 +363,7 @@ export const translations: Record<Language, Translations> = {
     orderNow: 'Спросить сейчас 💌',
     wishlist: 'Избранное',
     bag: 'Корзина',
-    home: 'Главная',
+    home: 'Каталог',
     reviews: 'Отзывы',
     settings: 'Настройки',
     adminPanel: 'Админ',

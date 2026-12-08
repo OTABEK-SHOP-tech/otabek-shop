@@ -1,5 +1,5 @@
 import React from 'react';
-import { Sparkles, ArrowRight } from 'lucide-react';
+import { ArrowUpRight } from 'lucide-react';
 import { Product } from '../types';
 import { formatPrice, getMediaUrl } from '../utils/format';
 import { haptic } from '../utils/telegram';
@@ -10,66 +10,32 @@ interface HeroProductProps {
   titleLabel: string;
 }
 
-export const HeroProduct: React.FC<HeroProductProps> = ({ product, onSelect, titleLabel }) => {
-  const handleClick = () => {
-    haptic.selection();
-    onSelect(product);
-  };
-
-  const photoUrl = getMediaUrl(product.photos?.[0]);
-
-  return (
-    <div
-      onClick={handleClick}
-      className="relative mx-4 my-3 p-3.5 rounded-3xl bg-gradient-to-r from-sakura-blush via-white to-sakura-pink/30 dark:from-sakura-darkcard dark:via-sakura-darkcard dark:to-sakura-darkcardsoft border border-sakura-pink/40 shadow-sakura cursor-pointer active:scale-[0.99] transition-all overflow-hidden"
-    >
-      {/* Background cute petal glow */}
-      <div className="absolute -top-10 -right-10 w-32 h-32 bg-sakura-pink/30 rounded-full blur-2xl pointer-events-none" />
-
-      {/* Top Banner Tag */}
-      <div className="flex items-center justify-between mb-2.5">
-        <span className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-gradient-to-r from-sakura-rose to-sakura-darkrose text-white text-xs font-black tracking-wide shadow-sm">
-          <Sparkles className="w-3.5 h-3.5 fill-white" />
-          <span>{titleLabel}</span>
-        </span>
-        <span className="text-[11px] font-bold text-sakura-rose dark:text-sakura-pink uppercase">
-          #{product.category}
-        </span>
-      </div>
-
-      <div className="flex gap-3.5 items-center">
-        {/* Photo */}
-        <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-2xl overflow-hidden shrink-0 bg-sakura-blush shadow-inner">
-          <img src={photoUrl} alt={product.title} className="w-full h-full object-cover" />
-        </div>
-
-        {/* Content */}
-        <div className="flex-1 min-w-0">
-          <h4 className="text-sm sm:text-base font-extrabold text-sakura-plum dark:text-white line-clamp-2 leading-tight">
-            {product.title}
-          </h4>
-          <p className="text-xs text-sakura-plum/70 dark:text-sakura-blush/70 line-clamp-1 mt-1">
-            {product.description || "Aesthetic Xitoy brendi"}
-          </p>
-
-          <div className="mt-2.5 flex items-center justify-between">
-            <div className="flex items-baseline gap-1.5">
-              <span className="text-sm sm:text-base font-black text-sakura-rose dark:text-sakura-pink">
-                {formatPrice(product.price)}
-              </span>
-              {product.old_price && (
-                <span className="text-xs text-sakura-plum/40 line-through">
-                  {formatPrice(product.old_price)}
-                </span>
-              )}
-            </div>
-            <span className="flex items-center gap-1 text-xs font-bold text-sakura-rose dark:text-sakura-pink bg-white/70 dark:bg-sakura-darkbg/70 px-2.5 py-1 rounded-xl shadow-xs">
-              <span>Ko'rish</span>
-              <ArrowRight className="w-3 h-3" />
-            </span>
-          </div>
-        </div>
-      </div>
+export const HeroProduct: React.FC<HeroProductProps> = ({ product, onSelect, titleLabel }) => (
+  <button
+    type="button"
+    onClick={() => {
+      haptic.selection();
+      onSelect(product);
+    }}
+    className="group grid min-h-24 w-full grid-cols-[80px_minmax(0,1fr)_20px] items-center gap-3 rounded-[18px] border border-shop-line bg-shop-blush px-2 py-2 pr-3 text-left dark:border-white/10 dark:bg-sakura-darkcard sm:grid-cols-[112px_minmax(0,1fr)_24px] sm:gap-5 sm:pr-5"
+  >
+    <img
+      src={getMediaUrl(product.photos?.[0])}
+      alt=""
+      decoding="async"
+      className="aspect-[4/5] w-full rounded-[12px] bg-shop-paper object-cover sm:aspect-[6/5]"
+    />
+    <div className="min-w-0 self-center">
+      <span className="block text-[11px] font-bold uppercase tracking-[0.15em] text-shop-rose dark:text-sakura-pink">
+        {titleLabel}
+      </span>
+      <h2 className="line-clamp-2 font-logo text-xl font-bold leading-[1.05] text-shop-ink dark:text-sakura-blush sm:text-[1.65rem]">
+        {product.title}
+      </h2>
+      <span className="mt-1 block text-sm font-extrabold tabular-nums text-shop-rose dark:text-sakura-pink">
+        {product.formatted_price || formatPrice(product.price)}
+      </span>
     </div>
-  );
-};
+    <ArrowUpRight className="h-4 w-4 text-shop-rose motion-safe:transition-transform motion-safe:group-hover:-translate-y-0.5 dark:text-sakura-pink" aria-hidden="true" />
+  </button>
+);

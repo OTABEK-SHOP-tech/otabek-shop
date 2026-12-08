@@ -1,101 +1,83 @@
 import React from 'react';
-import { Search, Globe, Sparkles, Smartphone } from 'lucide-react';
+import { Globe2, Moon, Search, X } from 'lucide-react';
 import { PetalCanvas } from './PetalCanvas';
 import { SakuraBranchTopRight } from './SakuraBranches';
 import { Language, translations } from '../i18n';
-import { addToHomeScreen, haptic, playBoutiqueSound } from '../utils/telegram';
 
 interface HeaderProps {
   lang: Language;
   onLanguageChange: (lang: Language) => void;
   searchQuery: string;
   onSearchChange: (query: string) => void;
+  showSearch: boolean;
   petalsEnabled: boolean;
 }
+
+const nextLanguage: Record<Language, Language> = { uz: 'ru', ru: 'en', en: 'uz' };
 
 export const Header: React.FC<HeaderProps> = ({
   lang,
   onLanguageChange,
   searchQuery,
   onSearchChange,
+  showSearch,
   petalsEnabled,
 }) => {
   const t = translations[lang];
 
-  const cycleLanguage = () => {
-    const next: Record<Language, Language> = { uz: 'ru', ru: 'en', en: 'uz' };
-    onLanguageChange(next[lang]);
-  };
-
   return (
-    <header className="relative bg-gradient-to-b from-sakura-blush via-sakura-blush/90 to-sakura-cream dark:from-sakura-darkcard dark:via-sakura-darkbg dark:to-sakura-darkbg pt-3 pb-4 px-4 shadow-sakura-sm overflow-hidden border-b border-sakura-pink/20">
-      {/* Drifting Petals Canvas */}
-      <PetalCanvas enabled={petalsEnabled} />
-
-      {/* SVG Decorative Branch Top Right */}
-      <SakuraBranchTopRight className="absolute -top-2 -right-4 w-44 h-24 opacity-80 z-0" />
-
-      {/* Top row: Brand & Language Toggle */}
-      <div className="relative z-20 flex items-center justify-between mb-3">
-        <div className="flex items-center space-x-2">
-          <span className="text-2xl filter drop-shadow-sm animate-pulse">🌙</span>
-          <div>
-            <h1 className="font-logo text-2xl sm:text-3xl font-normal text-sakura-darkrose dark:text-sakura-pink tracking-wide leading-none">
+    <header className="relative isolate border-b border-shop-line bg-shop-paper dark:border-white/10 dark:bg-sakura-darkbg">
+      <div className="relative mx-auto max-w-5xl px-4 sm:px-6">
+        <div className="relative isolate flex min-h-[64px] items-center justify-between gap-3 overflow-hidden py-2">
+          <div className="pointer-events-none absolute inset-0 -z-10 hidden sm:block" aria-hidden="true">
+            <SakuraBranchTopRight className="absolute -right-3 -top-10 h-28 w-52 opacity-20" />
+          </div>
+          {petalsEnabled && (
+            <div className="pointer-events-none absolute inset-0 -z-10 motion-reduce:hidden" aria-hidden="true">
+              <PetalCanvas enabled />
+            </div>
+          )}
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-shop-blush text-shop-rose dark:bg-sakura-darkcardsoft dark:text-sakura-pink" aria-hidden="true">
+              <Moon className="h-[17px] w-[17px]" strokeWidth={1.65} />
+            </span>
+            <h1 className="font-logo text-[1.525rem] font-bold leading-none tracking-tight text-shop-ink dark:text-sakura-blush sm:text-3xl">
               {t.shopName}
             </h1>
-            <p className="text-[11px] font-medium text-sakura-plum/80 dark:text-sakura-blush/80 mt-0.5 flex items-center gap-1">
-              <span>{t.tagline}</span>
-            </p>
           </div>
-        </div>
-
-        <div className="flex items-center gap-2">
-          {/* Add to Home Screen Button */}
           <button
-            onClick={() => {
-              haptic.impact('light');
-              playBoutiqueSound('chime');
-              addToHomeScreen();
-            }}
-            className="flex items-center space-x-1 px-2.5 py-1.5 rounded-full bg-white/80 dark:bg-sakura-darkcardsoft/90 backdrop-blur-md border border-sakura-pink/40 text-[11px] font-bold text-sakura-plum dark:text-sakura-blush shadow-sm active:scale-95 transition-transform"
-            title="Telefonga o'rnatish"
+            type="button"
+            onClick={() => onLanguageChange(nextLanguage[lang])}
+            aria-label={`${t.languageSelect} (${lang.toUpperCase()})`}
+            className="flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl px-2 text-xs font-bold uppercase text-shop-muted hover:text-shop-rose dark:text-sakura-blush/75 dark:hover:text-sakura-pink"
           >
-            <Smartphone className="w-3.5 h-3.5 text-sakura-rose" />
-            <span className="hidden sm:inline">O'rnatish</span>
-          </button>
-
-          {/* Language Pill */}
-          <button
-            onClick={cycleLanguage}
-            className="flex items-center space-x-1.5 px-3 py-1.5 rounded-full bg-white/80 dark:bg-sakura-darkcardsoft/90 backdrop-blur-md border border-sakura-pink/40 text-xs font-bold text-sakura-plum dark:text-sakura-blush shadow-sm active:scale-95 transition-transform"
-            title="Switch Language"
-          >
-            <Globe className="w-3.5 h-3.5 text-sakura-rose" />
-            <span className="uppercase">{lang}</span>
+            <Globe2 className="h-4 w-4" aria-hidden="true" /> {lang}
           </button>
         </div>
-      </div>
 
-      {/* Search Input Bar */}
-      <div className="relative z-20">
-        <div className="relative flex items-center">
-          <Search className="absolute left-3.5 w-4 h-4 text-sakura-rose/70 dark:text-sakura-pink/70" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => onSearchChange(e.target.value)}
-            placeholder={t.searchPlaceholder}
-            className="w-full pl-10 pr-9 py-2.5 rounded-2xl bg-white/90 dark:bg-sakura-darkcard/90 backdrop-blur-md border border-sakura-pink/30 text-sm text-sakura-plum dark:text-white placeholder:text-sakura-plum/40 dark:placeholder:text-sakura-blush/40 focus:outline-none focus:ring-2 focus:ring-sakura-pink shadow-sm transition-all"
-          />
-          {searchQuery && (
-            <button
-              onClick={() => onSearchChange('')}
-              className="absolute right-3 text-xs text-sakura-plum/50 hover:text-sakura-rose font-bold px-1"
-            >
-              ✕
-            </button>
-          )}
-        </div>
+        {showSearch && (
+          <div role="search" className="relative flex items-center pb-3">
+            <Search className="pointer-events-none absolute left-3.5 h-4 w-4 text-shop-muted dark:text-sakura-blush/65" aria-hidden="true" />
+            <input
+              type="search"
+              aria-label={t.searchPlaceholder}
+              value={searchQuery}
+              onChange={(event) => onSearchChange(event.target.value)}
+              placeholder={t.searchPlaceholder}
+              className="shop-search min-h-11 w-full rounded-xl border border-shop-line bg-white py-2.5 pl-10 pr-12 text-base text-shop-ink placeholder:text-shop-muted dark:border-white/15 dark:bg-sakura-darkcard dark:text-sakura-blush dark:placeholder:text-sakura-blush/65"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => onSearchChange('')}
+                aria-label={t.clearSearch}
+                className="absolute right-0 grid min-h-11 min-w-11 place-items-center rounded-xl text-shop-muted hover:text-shop-rose dark:text-sakura-blush/70"
+              >
+                <X className="h-[18px] w-[18px]" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </header>
   );

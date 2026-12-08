@@ -10,12 +10,15 @@ from api.services.formatters import build_channel_caption, parse_channel_post
 from api.services.vision_ocr import parse_vision_response
 from bot.handlers.admin import (
     ProductWizard,
+    build_product_import_summary_keyboard,
     handle_edit_import_category,
+    handle_open_draft,
     handle_save_product,
     process_product_import,
     process_wizard_category,
 )
 from db.models import Category, Product
+from tests.conftest import generate_test_init_data
 
 
 @pytest.mark.parametrize("category", [None, "kiyim", "koylak", "餐具", "tableware", "посуда"])
@@ -129,3 +132,71 @@ async def test_category_correction_keeps_draft_photos_and_price(admin_draft, tes
     assert data["category"] == "idish" and data["sizes"] == ["Standart"]
     assert data["title"] == "Idish-tovoq 🌸"
     assert data["price"] == 75000 and data["photos"] == ["dish_photo"]
+
+
+def test_preview_margin_is_collapsed_and_verified_dish_specs_appear_in_caption():
+    initial = build_product_import_summary_keyboard(30, show_dish_specs=True)
+    choices = {button.callback_data for row in initial.inline_keyboard for button in row}
+    assert "wizard_margin_open" in choices and "wizard_margin_30" not in choices
+    assert {"wizard_edit_title", "wizard_edit_category", "wizard_edit_specs", "wizard_save_draft"} <= choices
+    expanded = build_product_import_summary_keyboard(30, show_margin_options=True)
+    assert any(button.callback_data == "wizard_margin_30" for row in expanded.inline_keyboard for button in row)
+
+    data = parse_vision_response({"category": "idish", "title": "Chinni piyola", "dimensions": "12 sm", "capacity_ml": 350, "pieces": "6"})
+    assert (data["dimensions"], data["capacity_ml"], data["pieces"]) == ("12 sm", 350, 6)
+    caption = build_channel_caption("idish", 75000, dimensions=data["dimensions"], capacity_ml=data["capacity_ml"], pieces=data["pieces"], adapted_style=True)
+    assert "12 sm" in caption and "350 ml" in caption and "6 dona" in caption
+    assert "Razmer" not in caption
+
+
+@pytest.mark.asyncio
+async def test_telegram_draft_is_private_and_can_be_opened_and_published(admin_draft, client, test_db_session):
+    message, state = admin_draft
+    message.edit_text = AsyncMock()
+    callback = MagicMock(answer=AsyncMock(), message=message, data="wizard_save_draft")
+    await state.set_state(ProductWizard.confirm)
+    await state.set_data({
+        "category": "idish", "title": "Yashil piyola", "price": 75000, "photos": ["green_cup"],
+        "sizes": ["Standart"], "colors": ["Yashil"], "capacity_ml": 350, "pieces": 2,
+    })
+    with patch("bot.handlers.admin.async_session_factory", test_db_session), \
+         patch("bot.handlers.admin.sync_product_to_cloud", AsyncMock()) as sync, \
+         patch("bot.handlers.admin.post_product_to_channel", AsyncMock(return_value={"success": True})) as post:
+        await handle_save_product(callback, state)
+        post.assert_not_awaited()
+        sync.assert_not_awaited()
+        async with test_db_session() as session:
+            draft = (await session.scalars(select(Product).where(Product.is_draft.is_(True)))).one()
+        assert draft.capacity_ml == 350 and draft.pieces == 2
+        assert await state.get_data() == {}
+        assert (await client.get(f"/api/products/{draft.id}")).status_code == 404
+        assert (await client.get("/api/products", params={"category": "idish"})).json() == []
+
+        headers = {"X-Telegram-Init-Data": generate_test_init_data()}
+        assert (await client.post("/api/cart", json={"product_id": draft.id}, headers=headers)).status_code == 404
+        assert (await client.post("/api/wishlist/toggle", json={"product_id": draft.id}, headers=headers)).status_code == 404
+
+        callback.data = f"admin_draft_open_{draft.id}"
+        await handle_open_draft(callback, state)
+        assert (await state.get_data())["saved_draft_id"] == draft.id
+        callback.data = "wizard_save_fast"
+        await handle_save_product(callback, state)
+        post.assert_awaited_once()
+
+    listings = (await client.get("/api/products", params={"category": "idish"})).json()
+    assert len(listings) == 1 and listings[0]["id"] == draft.id and listings[0]["capacity_ml"] == 350
+
+
+@pytest.mark.asyncio
+async def test_stale_telegram_preview_cannot_publish_the_current_draft(admin_draft):
+    message, state = admin_draft
+    message.message_id = 100
+    await state.set_state(ProductWizard.confirm)
+    await state.set_data({"preview_message_id": 101, "saved_draft_id": 2})
+    callback = MagicMock(answer=AsyncMock(), message=message, data="wizard_save_fast")
+    with patch("bot.handlers.admin.save_product_draft", AsyncMock()) as save:
+        await handle_save_product(callback, state)
+    save.assert_not_called()
+    callback.answer.assert_awaited_once()
+    assert callback.answer.call_args.kwargs["show_alert"] is True
+    assert (await state.get_data())["saved_draft_id"] == 2

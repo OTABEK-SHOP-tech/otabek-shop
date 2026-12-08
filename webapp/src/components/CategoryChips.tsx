@@ -1,5 +1,7 @@
 import React from 'react';
+import type { Language } from '../i18n';
 import { Category } from '../types';
+import { getCategoryName } from '../utils/categoryNames';
 import { haptic } from '../utils/telegram';
 
 interface CategoryChipsProps {
@@ -7,6 +9,8 @@ interface CategoryChipsProps {
   selectedCategory: string | null;
   onSelectCategory: (slug: string | null) => void;
   allLabel: string;
+  navigationLabel: string;
+  language: Language;
 }
 
 export const CategoryChips: React.FC<CategoryChipsProps> = ({
@@ -14,54 +18,38 @@ export const CategoryChips: React.FC<CategoryChipsProps> = ({
   selectedCategory,
   onSelectCategory,
   allLabel,
+  navigationLabel,
+  language,
 }) => {
-  const handleClick = (slug: string | null) => {
-    haptic.selection();
-    onSelectCategory(slug);
-  };
+  const visibleCategories = categories.filter((category) => category.product_count > 0 || category.slug === selectedCategory);
+  const choices = [
+    { slug: null, label: allLabel },
+    ...visibleCategories.map(({ slug, name }) => ({ slug, label: getCategoryName(slug, language, name) })),
+  ];
 
   return (
-    <div className="flex items-center space-x-2 overflow-x-auto py-2.5 px-4 no-scrollbar">
-      {/* "All" chip */}
-      <button
-        onClick={() => handleClick(null)}
-        className={`flex items-center space-x-1.5 px-4 py-2 rounded-2xl text-xs font-bold whitespace-nowrap transition-all duration-200 shadow-sm active:scale-95 ${
-          selectedCategory === null
-            ? 'bg-gradient-to-r from-sakura-rose to-sakura-darkrose text-white shadow-sakura scale-105'
-            : 'bg-white/80 dark:bg-sakura-darkcard/80 text-sakura-plum/80 dark:text-sakura-blush/80 border border-sakura-pink/30 hover:border-sakura-rose'
-        }`}
-      >
-        <span>🌸</span>
-        <span>#{allLabel}</span>
-      </button>
-
-      {/* Category items */}
-      {categories.map((cat) => {
-        const isSelected = selectedCategory === cat.slug;
+    <nav aria-label={navigationLabel} className="no-scrollbar flex items-center gap-2 overflow-x-auto px-4 py-2.5 sm:px-6">
+      {choices.map(({ slug, label }) => {
+        const isSelected = selectedCategory === slug;
         return (
           <button
-            key={cat.slug}
-            onClick={() => handleClick(cat.slug)}
-            className={`flex items-center space-x-1.5 px-3.5 py-2 rounded-2xl text-xs font-bold whitespace-nowrap transition-all duration-200 shadow-sm active:scale-95 ${
+            key={slug || 'all'}
+            type="button"
+            aria-pressed={isSelected}
+            onClick={() => {
+              haptic.selection();
+              onSelectCategory(slug);
+            }}
+            className={`min-h-11 shrink-0 whitespace-nowrap rounded-full border px-4 text-sm font-bold ${
               isSelected
-                ? 'bg-gradient-to-r from-sakura-rose to-sakura-darkrose text-white shadow-sakura scale-105'
-                : 'bg-white/80 dark:bg-sakura-darkcard/80 text-sakura-plum/80 dark:text-sakura-blush/80 border border-sakura-pink/30 hover:border-sakura-rose'
+                ? 'border-shop-ink bg-shop-ink text-white dark:border-sakura-blush dark:bg-sakura-blush dark:text-shop-ink'
+                : 'border-shop-line bg-white text-shop-muted hover:border-shop-rose hover:text-shop-rose dark:border-white/15 dark:bg-sakura-darkcard dark:text-sakura-blush/80'
             }`}
           >
-            <span>{cat.emoji || '🌸'}</span>
-            <span>#{cat.slug}</span>
-            {cat.product_count > 0 && (
-              <span
-                className={`ml-1 text-[10px] px-1.5 py-0.2 rounded-full ${
-                  isSelected ? 'bg-white/30 text-white' : 'bg-sakura-blush dark:bg-sakura-darkcardsoft text-sakura-rose'
-                }`}
-              >
-                {cat.product_count}
-              </span>
-            )}
+            {label}
           </button>
         );
       })}
-    </div>
+    </nav>
   );
 };

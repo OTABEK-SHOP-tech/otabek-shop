@@ -27,7 +27,7 @@ async def handle_inline_search(inline_query: InlineQuery):
     clean_search = query_text.replace("#", "")
 
     async with async_session_factory() as session:
-        query = select(Product).where(Product.in_stock == True)
+        query = select(Product).where(Product.in_stock.is_(True), Product.is_draft.is_(False))
         if clean_search and clean_search not in ["dilemma", "look", "solishtir", "tanlov"]:
             term = f"%{clean_search}%"
             query = query.where(

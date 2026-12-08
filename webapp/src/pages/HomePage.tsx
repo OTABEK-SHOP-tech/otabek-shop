@@ -1,11 +1,16 @@
-import React, { useState, useEffect } from 'react';
+import React, { useId } from 'react';
+import { ArrowUpRight, Gift, MessageCircle } from 'lucide-react';
 import { Product, Category } from '../types';
 import { CategoryChips } from '../components/CategoryChips';
 import { HeroProduct } from '../components/HeroProduct';
 import { Carousel } from '../components/Carousel';
 import { ProductCard } from '../components/ProductCard';
 import { EmptyState } from '../components/EmptyState';
-import { Translations } from '../i18n';
+import { Language, Translations } from '../i18n';
+import { getCategoryName } from '../utils/categoryNames';
+
+const pageSize = 12;
+const collectionSize = 4;
 
 interface HomePageProps {
   products: Product[];
@@ -17,8 +22,69 @@ interface HomePageProps {
   searchQuery: string;
   selectedCategory: string | null;
   onSelectCategory: (slug: string | null) => void;
+  onClearSearch: () => void;
+  onOpenContest: () => void;
+  onOpenReviews: () => void;
+  onRetry: () => void;
+  language: Language;
   t: Translations;
   loading: boolean;
+  catalogUnavailable: boolean;
+  visibleCount: number;
+  onShowMore: () => void;
+}
+
+interface CatalogGridProps {
+  products: Product[];
+  wishlistIds: number[];
+  onToggleWishlist: (productId: number) => void;
+  onSelectProduct: (product: Product) => void;
+  getCategoryLabel: (slug: string) => string;
+  t: Translations;
+  visibleCount: number;
+  onShowMore: () => void;
+}
+
+function CatalogGrid({
+  products, wishlistIds, onToggleWishlist, onSelectProduct, getCategoryLabel, t, visibleCount, onShowMore,
+}: CatalogGridProps) {
+  const gridId = useId();
+
+  return (
+    <>
+      <div id={gridId} className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4">
+        {products.slice(0, visibleCount).map((product, index) => (
+          <ProductCard
+            key={product.id}
+            product={product}
+            isWishlisted={wishlistIds.includes(product.id)}
+            onToggleWishlist={onToggleWishlist}
+            onSelect={onSelectProduct}
+            soldOutLabel={t.soldOut}
+            newLabel={t.newBadge}
+            hitLabel={t.hitBadge}
+            wishlistLabel={t.wishlist}
+            categoryLabel={getCategoryLabel(product.category)}
+            priority={index < 2}
+          />
+        ))}
+      </div>
+      {visibleCount < products.length && (
+        <button
+          type="button"
+          aria-controls={gridId}
+          onClick={onShowMore}
+          className="mx-auto mt-4 flex min-h-11 items-center rounded-full border border-shop-line bg-white px-6 text-sm font-bold text-shop-rose hover:border-shop-rose dark:border-white/15 dark:bg-sakura-darkcard dark:text-sakura-pink"
+        >
+          {t.showMore}
+        </button>
+      )}
+    </>
+  );
+}
+
+function normalizeSearch(value: string): string {
+  return value.toLocaleLowerCase().normalize('NFKC').replace(/[‘’ʻʼ`]/g, "'").trim();
 }
 
 export const HomePage: React.FC<HomePageProps> = ({
@@ -31,121 +97,158 @@ export const HomePage: React.FC<HomePageProps> = ({
   searchQuery,
   selectedCategory,
   onSelectCategory,
+  onClearSearch,
+  onOpenContest,
+  onOpenReviews,
+  onRetry,
+  language,
   t,
   loading,
+  catalogUnavailable,
+  visibleCount,
+  onShowMore,
 }) => {
-  // Filter products by category and search
-  const filteredProducts = products.filter((p) => {
-    const matchesCat = selectedCategory ? p.category.toLowerCase() === selectedCategory.toLowerCase() : true;
-    const matchesSearch = searchQuery
-      ? p.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        p.description?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        p.category.toLowerCase().includes(searchQuery.toLowerCase())
-      : true;
-    return matchesCat && matchesSearch;
+  const categoryNames = new Map(categories.map(({ slug, name }) => [slug, name]));
+  const getCategoryLabel = (slug: string) => getCategoryName(slug, language, categoryNames.get(slug));
+  const searchText = searchQuery.trim();
+  const normalizedSearch = normalizeSearch(searchText);
+  const filteredProducts = products.filter((product) => {
+    if (selectedCategory && product.category !== selectedCategory) return false;
+    if (!normalizedSearch) return true;
+    const searchFields = [product.title, product.description, getCategoryLabel(product.category), product.category];
+    return searchFields.some((field) => field && normalizeSearch(field).includes(normalizedSearch));
   });
 
-  const newProducts = products.filter((p) => p.is_new && p.in_stock);
-  const hitProducts = products.filter((p) => p.is_hit && p.in_stock);
+  const isDefaultView = !searchText && !selectedCategory;
+  const title = selectedCategory
+    ? getCategoryLabel(selectedCategory)
+    : searchText
+      ? t.searchResults
+      : t.catalogTitle;
+  const featured = isDefaultView && heroProduct?.in_stock && heroProduct.photos?.length ? heroProduct : null;
+  const secondaryProducts = isDefaultView ? products.slice(pageSize).filter(({ in_stock }) => in_stock) : [];
+  const latest = secondaryProducts.filter(({ is_new }) => is_new).slice(0, collectionSize);
+  const latestIds = new Set(latest.map(({ id }) => id));
+  const popular = secondaryProducts
+    .filter(({ id, is_hit }) => is_hit && !latestIds.has(id))
+    .slice(0, collectionSize);
 
   return (
-    <div className="pb-24">
-      {/* Category Hashtag Chips */}
+    <div className="pb-[calc(var(--shop-nav-height)+24px)]">
       <CategoryChips
         categories={categories}
         selectedCategory={selectedCategory}
         onSelectCategory={onSelectCategory}
         allLabel={t.allCategories}
+        navigationLabel={t.categoryNavigation}
+        language={language}
       />
 
-      {/* Hero "Product of the day" (Only on default view) */}
-      {!searchQuery && !selectedCategory && heroProduct && (
-        <HeroProduct
-          product={heroProduct}
-          onSelect={onSelectProduct}
-          titleLabel={t.productOfTheDay}
-        />
-      )}
+      <div className="px-4 sm:px-6">
+        {featured && (
+          <div className="mb-4 mt-1">
+            <HeroProduct product={featured} onSelect={onSelectProduct} titleLabel={t.productOfTheDay} />
+          </div>
+        )}
 
-      {/* New Arrivals Carousel (Only on default view) */}
-      {!searchQuery && !selectedCategory && newProducts.length > 0 && (
-        <Carousel
-          title={t.newArrivals}
-          products={newProducts}
-          wishlistIds={wishlistIds}
-          onToggleWishlist={onToggleWishlist}
-          onSelect={onSelectProduct}
-          soldOutLabel={t.soldOut}
-        />
-      )}
+        <section aria-busy={loading} aria-labelledby="catalog-title">
+          <div className="mb-3 mt-3 flex items-center justify-between gap-3">
+            <h2 id="catalog-title" className="font-logo text-[2rem] font-bold leading-none text-shop-ink dark:text-sakura-blush sm:text-4xl">
+              {title}
+            </h2>
+            {!loading && !catalogUnavailable && (
+              <span className="shrink-0 text-sm font-semibold text-shop-muted dark:text-sakura-blush/70" aria-live="polite">
+                {filteredProducts.length.toLocaleString(language)}
+              </span>
+            )}
+          </div>
 
-      {/* Hit Products Carousel (Only on default view) */}
-      {!searchQuery && !selectedCategory && hitProducts.length > 0 && (
-        <Carousel
-          title={t.hitProducts}
-          products={hitProducts}
-          wishlistIds={wishlistIds}
-          onToggleWishlist={onToggleWishlist}
-          onSelect={onSelectProduct}
-          soldOutLabel={t.soldOut}
-        />
-      )}
-
-      {/* Main Catalog Header */}
-      <div className="px-4 mt-4 mb-2.5 flex items-center justify-between">
-        <h3 className="text-base font-extrabold text-sakura-plum dark:text-white flex items-center gap-1.5">
-          <span>🌸</span>
-          <span>
-            {selectedCategory
-              ? `#${selectedCategory}`
-              : searchQuery
-              ? `Qidiruv natijalari: "${searchQuery}"`
-              : 'Barcha kiyimlar & aksessuarlar'}
-          </span>
-        </h3>
-        <span className="text-xs font-semibold text-sakura-plum/60 dark:text-sakura-blush/60">
-          {filteredProducts.length} ta
-        </span>
-      </div>
-
-      {/* Loading Skeletons */}
-      {loading ? (
-        <div className="grid grid-cols-2 gap-3 px-4">
-          {[1, 2, 3, 4].map((n) => (
-            <div key={n} className="rounded-3xl bg-white/70 dark:bg-sakura-darkcard p-3 animate-pulse shadow-sm">
-              <div className="w-full aspect-square rounded-2xl bg-sakura-blush/50 dark:bg-sakura-darkcardsoft mb-2" />
-              <div className="h-4 bg-sakura-blush/60 dark:bg-sakura-darkcardsoft rounded w-3/4 mb-1.5" />
-              <div className="h-4 bg-sakura-blush/40 dark:bg-sakura-darkcardsoft rounded w-1/2" />
+          {loading ? (
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4" aria-hidden="true">
+              {[0, 1, 2, 3].map((index) => (
+                <div key={index} className="overflow-hidden rounded-[18px] border border-shop-line bg-white motion-safe:animate-pulse dark:border-white/10 dark:bg-sakura-darkcard">
+                  <div className="aspect-[4/5] bg-shop-blush dark:bg-sakura-darkcardsoft" />
+                  <div className="space-y-2 px-3 py-4">
+                    <div className="h-3 w-2/3 rounded bg-shop-blush dark:bg-sakura-darkcardsoft" />
+                    <div className="h-3 w-1/2 rounded bg-shop-blush dark:bg-sakura-darkcardsoft" />
+                  </div>
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
-      ) : filteredProducts.length === 0 ? (
-        <EmptyState
-          title="Hech narsa topilmadi 🌸"
-          subtitle="Boshqa qidiruv so'zini sinab ko'ring yoki boshqa kategoriyani tanlang!"
-          actionButton={{
-            text: "Barcha mahsulotlar",
-            onClick: () => {
-              onSelectCategory(null);
-            },
-          }}
-        />
-      ) : (
-        /* 2-Column Product Grid */
-        <div className="grid grid-cols-2 gap-3 px-4">
-          {filteredProducts.map((product, idx) => (
-            <ProductCard
-              key={`${selectedCategory || 'all'}-${product.id}`}
-              index={idx}
-              product={product}
-              isWishlisted={wishlistIds.includes(product.id)}
+          ) : catalogUnavailable ? (
+            <EmptyState
+              title={t.catalogUnavailable}
+              actionButton={{ text: t.tryAgain, onClick: onRetry }}
+            />
+          ) : filteredProducts.length === 0 ? (
+            <EmptyState
+              title={t.noProductsFound}
+              subtitle={t.searchAgainHint}
+              actionButton={{
+                text: t.allCategories,
+                onClick: () => {
+                  onSelectCategory(null);
+                  onClearSearch();
+                },
+              }}
+            />
+          ) : (
+            <CatalogGrid
+              products={filteredProducts}
+              wishlistIds={wishlistIds}
+              onToggleWishlist={onToggleWishlist}
+              onSelectProduct={onSelectProduct}
+              getCategoryLabel={getCategoryLabel}
+              t={t}
+              visibleCount={visibleCount}
+              onShowMore={onShowMore}
+            />
+          )}
+        </section>
+
+        {isDefaultView && !loading && !catalogUnavailable && (
+          <>
+            <Carousel
+              title={t.newArrivals}
+              products={latest}
+              wishlistIds={wishlistIds}
               onToggleWishlist={onToggleWishlist}
               onSelect={onSelectProduct}
-              soldOutLabel={t.soldOut}
+              getCategoryLabel={getCategoryLabel}
+              t={t}
             />
-          ))}
-        </div>
-      )}
+            <Carousel
+              title={t.hitProducts}
+              products={popular}
+              wishlistIds={wishlistIds}
+              onToggleWishlist={onToggleWishlist}
+              onSelect={onSelectProduct}
+              getCategoryLabel={getCategoryLabel}
+              t={t}
+            />
+            <div className="mt-7 grid grid-cols-2 gap-2.5 sm:gap-4">
+              <button
+                type="button"
+                onClick={onOpenContest}
+                className="flex min-h-12 items-center gap-2 rounded-xl border border-shop-line bg-white px-2.5 text-left text-sm font-bold text-shop-ink hover:border-shop-rose dark:border-white/15 dark:bg-sakura-darkcard dark:text-sakura-blush sm:px-3.5"
+              >
+                <Gift className="h-4 w-4 shrink-0 text-shop-rose dark:text-sakura-pink" aria-hidden="true" />
+                {t.contest}
+                <ArrowUpRight className="ml-auto h-4 w-4 shrink-0 text-shop-muted dark:text-sakura-blush/65" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={onOpenReviews}
+                className="flex min-h-12 items-center gap-2 rounded-xl border border-shop-line bg-white px-2.5 text-left text-sm font-bold text-shop-ink hover:border-shop-rose dark:border-white/15 dark:bg-sakura-darkcard dark:text-sakura-blush sm:px-3.5"
+              >
+                <MessageCircle className="h-4 w-4 shrink-0 text-shop-rose dark:text-sakura-pink" aria-hidden="true" />
+                {t.reviews}
+                <ArrowUpRight className="ml-auto h-4 w-4 shrink-0 text-shop-muted dark:text-sakura-blush/65" aria-hidden="true" />
+              </button>
+            </div>
+          </>
+        )}
+      </div>
     </div>
   );
 };

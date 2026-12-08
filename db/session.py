@@ -74,8 +74,17 @@ def _add_missing_columns(sync_conn) -> None:
 
     if insp.has_table("products"):
         existing_products = {col["name"] for col in insp.get_columns("products")}
-        if "source_price" not in existing_products:
-            sync_conn.execute(text("ALTER TABLE products ADD COLUMN source_price INTEGER NULL"))
+        product_columns = {
+            "source_price": "INTEGER NULL",
+            "dimensions": "VARCHAR(80) NULL",
+            "capacity_ml": "INTEGER NULL",
+            "pieces": "INTEGER NULL",
+            "is_draft": "BOOLEAN DEFAULT FALSE NOT NULL",
+        }
+        add_column = "ADD COLUMN IF NOT EXISTS" if sync_conn.dialect.name == "postgresql" else "ADD COLUMN"
+        for name, definition in product_columns.items():
+            if name not in existing_products:
+                sync_conn.execute(text(f"ALTER TABLE products {add_column} {name} {definition}"))
 
 
 async def init_db() -> None:

@@ -146,7 +146,7 @@ async def send_product_deep_link(message: Message, prod_id: int) -> bool:
     """Renders and sends a product card with interactive Mini App link and photo."""
     try:
         async with async_session_factory() as session:
-            res_p = await session.execute(select(Product).where(Product.id == prod_id))
+            res_p = await session.execute(select(Product).where(Product.id == prod_id, Product.is_draft.is_(False)))
             product = res_p.scalars().first()
             if not product:
                 return False
@@ -517,7 +517,7 @@ async def handle_new_products(message: Message):
         return
     async with async_session_factory() as session:
         res = await session.execute(
-            select(Product).where(Product.is_new == True, Product.in_stock == True).limit(5)
+            select(Product).where(Product.is_new.is_(True), Product.in_stock.is_(True), Product.is_draft.is_(False)).limit(5)
         )
         prods = res.scalars().all()
         if not prods:

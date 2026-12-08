@@ -17,7 +17,9 @@ async def list_categories(db: AsyncSession = Depends(get_db)):
     categories = res.scalars().all()
 
     counts_res = await db.execute(
-        select(Product.category, func.count(Product.id)).group_by(Product.category)
+        select(Product.category, func.count(Product.id))
+        .where(Product.is_draft.is_(False))
+        .group_by(Product.category)
     )
     counts_map = dict(counts_res.all())
 

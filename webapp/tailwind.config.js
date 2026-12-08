@@ -5,6 +5,14 @@ export default {
   theme: {
     extend: {
       colors: {
+        shop: {
+          paper: '#FAF7F3',
+          ink: '#321E29',
+          muted: '#715B66',
+          rose: '#A83459',
+          blush: '#F6E6E9',
+          line: '#E9DDE0',
+        },
         sakura: {
           blush: '#FFE4EC',
           light: '#FFD1DC',
@@ -20,8 +28,8 @@ export default {
         },
       },
       fontFamily: {
-        body: ['Nunito', 'Quicksand', 'sans-serif'],
-        logo: ['Pacifico', 'cursive'],
+        body: ['DM Sans', 'system-ui', 'sans-serif'],
+        logo: ['Cormorant Garamond', 'Georgia', 'serif'],
       },
       boxShadow: {
         'sakura-sm': '0 2px 10px rgba(231, 84, 128, 0.08)',
