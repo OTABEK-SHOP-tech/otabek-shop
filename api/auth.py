@@ -52,6 +52,9 @@ def verify_telegram_init_data(init_data_raw: str, bot_token: str, max_age_second
             "hash": "mock_hash"
         }
 
+    if not bot_token.strip():
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Telegram authentication is not configured")
+
     parsed = dict(parse_qsl(init_data_raw, keep_blank_values=True))
     received_hash = parsed.pop("hash", None)
 

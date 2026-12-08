@@ -1,4 +1,5 @@
 import hmac
+import hashlib
 import secrets
 from datetime import datetime, timezone
 from typing import Optional
@@ -11,13 +12,18 @@ from db.models import Admin, Setting
 
 # The default that ships in the public repo; it must never grant ownership.
 DEFAULT_SETUP_CODE = "moonlight_public_insecure_code_do_not_use"
+EXPOSED_SETUP_CODE_HASH = "9b3e902fadd556561e77452cc78de4abae5b48d310de2d220e6bc6dae67ff963"
 MIN_SETUP_CODE_LENGTH = 16
 INVITE_SETTING_KEY = "owner_invite_code"
 
 
 def setup_code_is_safe() -> bool:
     code = settings.OWNER_SETUP_CODE or ""
-    return len(code) >= MIN_SETUP_CODE_LENGTH and code != DEFAULT_SETUP_CODE
+    return (
+        len(code) >= MIN_SETUP_CODE_LENGTH
+        and code != DEFAULT_SETUP_CODE
+        and hashlib.sha256(code.encode("utf-8")).hexdigest() != EXPOSED_SETUP_CODE_HASH
+    )
 
 
 async def claim_ownership(

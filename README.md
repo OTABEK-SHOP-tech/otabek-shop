@@ -49,7 +49,6 @@ Server `http://localhost:8001` portida ishga tushadi va `@moonlight_chinese_bot`
 
 ## 👑 Botni O'zlashtirish (Claim Owner)
 
-1. Botni ishga tushirgach, Telegramda quyidagi havola orqali kiring:
-   `https://t.me/moonlight_chinese_bot?start=claim_moonlight_owner_secret_998877_setup`
+1. Muhitda yangi, maxfiy `OWNER_SETUP_CODE` sozlang. Botni ishga tushirgach, Telegramda `https://t.me/<bot>?start=claim_<OWNER_SETUP_CODE>` havolasidan foydalaning.
 2. Bot sizni do'kon egasi deb saqlaydi va admin panelini ochadi.
 3. Botni `Moonlight Chinese Shop` kanalingizga **Admin** qilib qo'shing va post chiqarish huquqini bering.

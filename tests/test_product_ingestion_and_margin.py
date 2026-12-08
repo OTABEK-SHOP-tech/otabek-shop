@@ -841,6 +841,7 @@ async def test_process_product_import_inspects_all_album_photos():
                 "source_price": 50000,
                 "sizes": ["S", "M", "L"],
                 "colors": ["Oq 🤍", "Qora 🖤"],
+                "category": "jempir",
             }
         return {"success": True}
 
@@ -995,6 +996,7 @@ async def test_process_product_import_stops_early_for_single_color():
                 "source_price": 50000,
                 "sizes": ["S", "M", "L"],
                 "colors": ["Qora 🖤"],
+                "category": "jempir",
             }
         return {"success": True}
 

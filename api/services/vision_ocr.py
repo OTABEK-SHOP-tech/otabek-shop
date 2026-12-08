@@ -1,6 +1,8 @@
+import asyncio
 import base64
 import json
 import logging
+import math
 import os
 import re
 from pathlib import Path
@@ -10,7 +12,9 @@ import httpx
 
 from api.config import settings
 from api.services.formatters import (
-    CYRILLIC_TO_LATIN_CATEGORY,
+    NON_CLOTHING_CATEGORIES,
+    mentions_dishware,
+    normalize_category as normalize_category_alias,
     calculate_margin_percent,
     calculate_retail_price,
     parse_sizes,
@@ -18,23 +22,18 @@ from api.services.formatters import (
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
-FALLBACK_GEMINI_MODEL = "gemini-3.6-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 GEMINI_ENDPOINT_TEMPLATE = (
     "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 )
 GEMINI_FALLBACK_CASCADE = [
+    DEFAULT_GEMINI_MODEL,
     "gemini-3.8-flash",
     "gemini-3.6-flash",
-    "gemini-3.5-flash",
-    "gemini-3.5-flash-lite",
-    "gemini-3.1-flash-lite",
-    "gemini-3-flash-preview",
-    "gemini-flash-lite-latest",
 ]
 
 # Categories that naturally do not have garment sizing (or are one-size)
-ONE_SIZE_CATEGORIES = {"sumka", "aksessuar", "kosmetika", "wig", "scarf", "soat", "dekor"}
+ONE_SIZE_CATEGORIES = NON_CLOTHING_CATEGORIES
 
 # Comprehensive multilingual mapping for aesthetic Uzbek color names with emoji
 COLOR_MAP = {
@@ -608,6 +607,8 @@ CATEGORY_KEYWORDS = {
     "化妆品": "kosmetika",
 }
 
+VISION_CATEGORIES = frozenset(CATEGORY_KEYWORDS.values()) | {"idish"}
+
 
 def convert_currency_to_uzs(
     raw_price: Union[float, int, str],
@@ -936,27 +937,14 @@ def normalize_sizes(sizes_input: Union[str, List[str], None]) -> List[str]:
 
 
 def normalize_category(category_input: Optional[str]) -> str:
-    """
-    Matches category slug across languages. Default 'kiyim'.
-    """
-    if not category_input:
-        return "kiyim"
-    clean = category_input.strip().lower().replace("#", "")
-
-    # Direct keyword match
-    if clean in CATEGORY_KEYWORDS:
-        return CATEGORY_KEYWORDS[clean]
-
-    # Cyrillic lookup
-    if clean in CYRILLIC_TO_LATIN_CATEGORY:
-        return CYRILLIC_TO_LATIN_CATEGORY[clean]
-
-    # Partial substring check
-    for kw, slug in CATEGORY_KEYWORDS.items():
-        if kw in clean:
-            return slug
-
-    return clean if len(clean) >= 3 else "kiyim"
+    """Resolve model categories to catalog slugs, allowing the model to abstain."""
+    if not isinstance(category_input, str):
+        return ""
+    clean = normalize_category_alias(category_input.strip())
+    slug = CATEGORY_KEYWORDS.get(clean, clean)
+    if slug in VISION_CATEGORIES:
+        return slug
+    return "idish" if mentions_dishware(clean) else ""
 
 
 def parse_vision_response(
@@ -973,6 +961,8 @@ def parse_vision_response(
     """
     raw_price = data.get("raw_price")
     currency = data.get("currency")
+    if not isinstance(currency, str):
+        currency = None
 
     # If raw_price was parsed as string or has currency symbols, extract currency and number
     if isinstance(raw_price, str):
@@ -1016,7 +1006,12 @@ def parse_vision_response(
             else:
                 raw_price = 0.0
 
-    num_price = float(raw_price or 0.0)
+    try:
+        num_price = float(raw_price) if isinstance(raw_price, (int, float)) and not isinstance(raw_price, bool) else 0.0
+    except OverflowError:
+        num_price = 0.0
+    if not math.isfinite(num_price) or num_price < 0:
+        num_price = 0.0
 
     # Normalize currency code string
     curr_upper = (currency or "").strip().upper()
@@ -1046,26 +1041,25 @@ def parse_vision_response(
         margin_percent = calculate_margin_percent(source_price)
         retail_price = calculate_retail_price(source_price, margin_percent)
 
-    cat_slug = normalize_category(data.get("category"))
-    sizes = normalize_sizes(data.get("sizes"))
-    # If the category is naturally a one-size item and sizes was empty, default to Standart
-    if not sizes and cat_slug in ONE_SIZE_CATEGORIES:
-        sizes = ["Standart"]
-
     colors = normalize_colors(data.get("colors"))
-
-    title = (data.get("title") or "").strip()
+    raw_title = data.get("title")
+    title = raw_title.strip() if isinstance(raw_title, str) else ""
     # Strip leading/trailing decorative symbols
     title = re.sub(r"^[\s✨🌸🎀#]+", "", title).strip()
     title = re.sub(r"[\s✨🌸🎀]+$", "", title).strip()
-    if not title:
-        title = f"{cat_slug.capitalize()} 🌸"
+    cat_slug = normalize_category(data.get("category"))
+    if cat_slug not in NON_CLOTHING_CATEGORIES - {"dekor"} and mentions_dishware(title):
+        cat_slug = "idish"
+    sizes = ["Standart"] if cat_slug == "idish" else normalize_sizes(data.get("sizes"))
+    if not sizes and cat_slug in ONE_SIZE_CATEGORIES:
+        sizes = ["Standart"]
+    title = title[:255] or (f"{cat_slug.capitalize()} 🌸" if cat_slug else "")
 
     cargo_rate = data.get("cargo_rate")
     if cargo_rate is not None:
         try:
             cargo_rate = int(cargo_rate)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError):
             cargo_rate = 12000
     else:
         cargo_rate = 12000
@@ -1074,12 +1068,11 @@ def parse_vision_response(
     if weight_grams is not None:
         try:
             weight_grams = int(weight_grams)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError):
             weight_grams = None
 
-    is_spec_screenshot = bool(data.get("is_spec_screenshot", False))
-    if num_price > 0 and norm_currency == "CNY":
-        is_spec_screenshot = True
+    spec_flag = data.get("is_spec_screenshot")
+    is_spec_screenshot = spec_flag if isinstance(spec_flag, bool) else num_price > 0 and norm_currency == "CNY"
 
     return {
         "success": True,
@@ -1173,7 +1166,7 @@ async def extract_product_from_image(
             "sizes": [],
             "colors": [],
             "title": "",
-            "category": "kiyim",
+            "category": "",
             "is_spec_screenshot": False,
         }
 
@@ -1222,21 +1215,25 @@ async def extract_product_from_image(
     prompt_text = (
         "You are an expert e-commerce product extraction AI for 'Moonlight Chinese Shop' "
         "(an aesthetic Korean/Chinese style boutique in Uzbekistan).\n"
-        "Analyze this product screenshot (from Pinduoduo, 1688, Taobao, Poizon, Telegram, Instagram, "
+        "Analyze the main item being sold in this product photo or screenshot (from Pinduoduo, 1688, Taobao, Poizon, Telegram, Instagram, "
         "Russian or English e-commerce).\n"
         "Read and extract all available product details:\n"
         "1. title: Aesthetic, clean product title in Uzbek (Latin script, e.g. 'Vintage Pushti Hoodie', "
-        "'Koreyscha Elegant Ko'ylak', 'Zamonaviy Ayollar Sumkasi', 'Sport Krossovka').\n"
-        "2. category: Latin slug strictly one of: 'hoodie', 'koylak', 'yubka', 'sumka', 'shoes', "
-        "'jempir', 'shim', 'futbolka', 'kurtka', 'palto', 'wig', 'scarf', 'aksessuar', 'kosmetika', 'soat', 'dekor'.\n"
+        "'Koreyscha Elegant Ko'ylak', 'Zamonaviy Ayollar Sumkasi', 'Chinni piyolalar to'plami'). "
+        "If there is no identifiable product, return null.\n"
+        f"2. category: Choose one of these slugs: {', '.join(sorted(VISION_CATEGORIES))}. "
+        "Use 'idish' for dishes, tableware, drinkware, cookware and cutlery: plates, bowls, mugs, "
+        "teapots, pots, pans or sets (посуда / 餐具 / 厨具). Ignore models' clothing, backgrounds, "
+        "ads and suggested products. If no listed category is supported by the image, return null.\n"
         "3. raw_price: The primary active price number visible on the screenshot. "
         "If multiple prices appear (e.g. Pinduoduo 拼单价 vs 单买价 or coupon price 券后价), "
-        "always choose the discounted active group-buy price (拼单价 / 券后价).\n"
+        "choose the discounted active group-buy price (拼单价 / 券后价). If no price is visible, return null.\n"
         "4. currency: Currency symbol/code ('CNY' for ¥/元, 'USD' for $, 'RUB' for ₽/руб, 'UZS' for so'm/som). "
         "For Chinese marketplaces (Pinduoduo/1688/Taobao/Poizon), it is CNY.\n"
         "5. sizes: Array of available sizes (e.g. ['S', 'M', 'L', 'XL', '2XL'] or ['36', '37', '38'] "
         "or ['Standart'] if '均码', '一码', 'Free size', 'One size', or 'Стандарт'). "
-        "For non-clothing (bags, cosmetics, accessories, watches, decor), default sizes to ['Standart']. "
+        "For dishes use ['Standart']; capacity, dimensions and item count are not clothing sizes. "
+        "For other non-clothing items, default sizes to ['Standart']. "
         "Ignore Chinese weight annotations in parentheses (e.g., extract 'M' from 'M码 (建议90-105斤)').\n"
         "6. colors: Array of ONLY REAL, VERIFIABLE colors visible on this product or explicitly listed in the specification text/selection options. "
         "CRITICAL: NEVER INVENT, ASSUME, OR HALLUCINATE COLORS (such as green, pink, blue, etc.) that do not exist on the product! If the product only has black and brown/coffee variants, output ONLY those. "
@@ -1248,8 +1245,8 @@ async def extract_product_from_image(
         "Output ONLY a valid JSON object matching this schema:\n"
         "{\n"
         '  "title": "string",\n'
-        '  "category": "string",\n'
-        '  "raw_price": 0.0,\n'
+        '  "category": null,\n'
+        '  "raw_price": null,\n'
         '  "currency": "CNY",\n'
         '  "sizes": ["string"],\n'
         '  "colors": ["string"],\n'
@@ -1277,32 +1274,37 @@ async def extract_product_from_image(
 
     last_error: Optional[str] = None
 
+    deadline = asyncio.get_running_loop().time() + timeout
     async with httpx.AsyncClient(timeout=timeout) as client:
-        for target_model in models_to_try:
-            url = f"{GEMINI_ENDPOINT_TEMPLATE.format(model=target_model)}?key={resolved_key}"
+        for model_index, target_model in enumerate(models_to_try):
+            url = GEMINI_ENDPOINT_TEMPLATE.format(model=target_model)
 
-            # Try first with high-level thinking budget (1024), fall back to standard if model rejects thinkingConfig
+            # Older model overrides may need the model's default thinking configuration.
             payload_candidates = [
                 {
                     **base_payload,
                     "generationConfig": {
-                        "temperature": 0.1,
-                        "response_mime_type": "application/json",
-                        "thinkingConfig": {"thinkingBudget": 1024},
+                        "responseMimeType": "application/json",
+                        "thinkingConfig": {"thinkingLevel": "LOW"},
                     },
                 },
                 {
                     **base_payload,
                     "generationConfig": {
-                        "temperature": 0.1,
-                        "response_mime_type": "application/json",
+                        "responseMimeType": "application/json",
                     },
                 },
             ]
 
-            for payload in payload_candidates:
+            for index, payload in enumerate(payload_candidates):
                 try:
-                    resp = await client.post(url, json=payload)
+                    remaining = deadline - asyncio.get_running_loop().time()
+                    # Keep time for a second model if the configured one stalls.
+                    request_timeout = min(remaining, timeout / 2) if model_index == 0 and len(models_to_try) > 1 else remaining
+                    resp = await asyncio.wait_for(
+                        client.post(url, json=payload, headers={"x-goog-api-key": resolved_key}),
+                        timeout=request_timeout,
+                    )
                     if resp.status_code == 200:
                         resp_json = resp.json()
                         candidates = resp_json.get("candidates", [])
@@ -1320,15 +1322,17 @@ async def extract_product_from_image(
                             for p in parts
                             if isinstance(p, dict) and p.get("text") and not p.get("thought")
                         ]
-                        if non_thought_texts:
-                            raw_text = "\n".join(non_thought_texts).strip()
-                        else:
-                            first_text = parts[0].get("text", "") if isinstance(parts[0], dict) else ""
-                            raw_text = first_text.strip()
+                        if not non_thought_texts:
+                            last_error = f"Gemini ({target_model}) returned no answer text"
+                            break
+                        raw_text = "\n".join(non_thought_texts).strip()
                         m_json = re.search(r"\{.*\}", raw_text, re.DOTALL)
                         json_str = m_json.group(0) if m_json else raw_text
 
                         parsed_dict = json.loads(json_str)
+                        if not isinstance(parsed_dict, dict):
+                            last_error = f"Gemini ({target_model}) returned an invalid product object"
+                            break
                         return parse_vision_response(
                             parsed_dict,
                             yuan_rate=yuan_rate,
@@ -1336,22 +1340,23 @@ async def extract_product_from_image(
                             rub_rate=rub_rate,
                             model_used=target_model,
                         )
-                    elif resp.status_code == 400 and "thinkingConfig" in str(resp.text):
-                        # Retry without thinkingConfig for this model
+                    elif resp.status_code == 400 and index == 0 and "thinking" in resp.text.lower():
                         continue
                     else:
-                        last_error = f"Gemini API ({target_model}) returned status {resp.status_code}: {resp.text[:200]}"
-                        logger.warning(f"Gemini API ({target_model}) error: {last_error}")
+                        last_error = f"Gemini API ({target_model}) returned status {resp.status_code}"
+                        if resp.status_code in (400, 401, 403, 413):
+                            return {"success": False, "error": last_error, "source_price": 0, "category": ""}
                         break
-                except httpx.TimeoutException:
+                except (httpx.TimeoutException, asyncio.TimeoutError):
                     last_error = f"Gemini API ({target_model}) request timed out"
                     logger.warning(last_error)
                     break
-                except Exception as e:
-                    last_error = f"Gemini API ({target_model}) call failed: {e}"
+                except (httpx.RequestError, ValueError, TypeError, AttributeError, OverflowError) as exc:
+                    last_error = f"Gemini API ({target_model}) call failed ({type(exc).__name__})"
                     logger.warning(last_error)
                     break
-                logger.warning(last_error)
+            if asyncio.get_running_loop().time() >= deadline:
+                break
 
     return {
         "success": False,
@@ -1362,6 +1367,6 @@ async def extract_product_from_image(
         "sizes": [],
         "colors": [],
         "title": "",
-        "category": "kiyim",
+        "category": "",
         "is_spec_screenshot": False,
     }

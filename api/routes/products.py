@@ -14,14 +14,19 @@ router = APIRouter(prefix="/products", tags=["products"])
 
 def enrich_product_out(product: Product, cargo_rate: int = 12000, is_admin: bool = False) -> ProductOut:
     cargo = calculate_cargo(product.weight_grams, cargo_rate)
+    raw_title = (product.title or "").strip()
+    safe_title = raw_title if is_admin else strip_private_pricing_data(raw_title)
+    if not safe_title:
+        cat_disp = strip_private_pricing_data(product.category)
+        safe_title = f"{cat_disp.capitalize()} 🌸" if cat_disp else "Mahsulot 🌸"
     return ProductOut(
         id=product.id,
-        title=product.title if is_admin else strip_private_pricing_data(product.title),
+        title=safe_title,
         description=(product.description or "") if is_admin else strip_private_pricing_data(product.description or ""),
-        price=product.price,
+        price=product.price or 0,
         old_price=product.old_price,
         source_price=getattr(product, "source_price", None) if is_admin else None,
-        category=product.category,
+        category=product.category or "kiyim",
         photos=product.photos or [],
         sizes=product.sizes or [],
         colors=product.colors or [],
@@ -29,7 +34,7 @@ def enrich_product_out(product: Product, cargo_rate: int = 12000, is_admin: bool
         in_stock=product.in_stock,
         is_new=product.is_new,
         is_hit=product.is_hit,
-        views=product.views,
+        views=product.views or 0,
         created_at=product.created_at,
         formatted_price=format_price(product.price),
         formatted_old_price=format_price(product.old_price) if product.old_price else None,

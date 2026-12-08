@@ -241,7 +241,7 @@ async def test_plain_photo_non_clothing_skips_sizes_prompt():
 
 
 @pytest.mark.asyncio
-async def test_plain_photo_quick_category_picker_then_skip_sizes():
+async def test_plain_photo_quick_category_picker_then_skip_sizes(test_db_session):
     """
     Path B2: Admin sends photo where vision could not detect category (category='kiyim' default).
     Admin inputs price -> Bot asks to select category.
@@ -270,7 +270,8 @@ async def test_plain_photo_quick_category_picker_then_skip_sizes():
     price_msg.from_user = MagicMock(id=8643984824)
     price_msg.answer = AsyncMock()
 
-    await process_wizard_price(price_msg, state)
+    with patch("bot.handlers.admin.async_session_factory", test_db_session):
+        await process_wizard_price(price_msg, state)
 
     # Prompted quick category selection
     state.set_state.assert_called_with(ProductWizard.category)

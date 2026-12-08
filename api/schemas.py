@@ -40,9 +40,22 @@ class ProductUpdate(BaseModel):
     is_hit: Optional[bool] = None
 
 
-class ProductOut(ProductBase):
+class ProductOut(BaseModel):
     id: int
-    views: int
+    title: str = ""
+    description: Optional[str] = ""
+    price: int = 0
+    old_price: Optional[int] = None
+    source_price: Optional[int] = None
+    category: str = ""
+    photos: List[str] = Field(default_factory=list)
+    sizes: List[str] = Field(default_factory=list)
+    colors: List[str] = Field(default_factory=list)
+    weight_grams: Optional[int] = None
+    in_stock: bool = True
+    is_new: bool = False
+    is_hit: bool = False
+    views: int = 0
     created_at: datetime
     formatted_price: str = ""
     formatted_old_price: Optional[str] = None

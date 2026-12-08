@@ -12,6 +12,7 @@ from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.filters import Command, CommandObject, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
+from aiogram.fsm.storage.base import StorageKey
 from aiogram.types import (
     Message,
     CallbackQuery,
@@ -24,6 +25,7 @@ from aiogram.types import (
     WebAppInfo,
 )
 from sqlalchemy import select, func, desc, delete, update
+from sqlalchemy.exc import SQLAlchemyError
 
 _BOOST_CMD_RE = re.compile(r"(?i)(?:^|\s)/boost(?:@\w+)?(?=\s|$)\s*")
 
@@ -40,14 +42,15 @@ from api.services.formatters import (
     calculate_margin_percent,
     strip_private_pricing_data,
     is_non_clothing_category,
-    NON_CLOTHING_CATEGORIES,
+    normalize_category,
 )
 from api.services.telegram_fetcher import (
     extract_telegram_post_links,
     fetch_telegram_post_embed,
+    get_absolute_media_dir,
     TG_POST_LINK_RE,
 )
-from api.services.vision_ocr import extract_product_from_image, is_phone_screenshot
+from api.services.vision_ocr import DEFAULT_GEMINI_MODEL, extract_product_from_image, is_phone_screenshot
 from bot.keyboards.reply import get_admin_main_keyboard, get_main_reply_keyboard
 from bot.services.channel_post import post_product_to_channel
 from api.services.cloud_sync import sync_product_to_cloud
@@ -62,6 +65,20 @@ from db.session import async_session_factory
 
 router = Router(name="admin")
 logger = logging.getLogger(__name__)
+
+PRODUCT_CATEGORY_CHOICES = {
+    "idish": ("Idish-tovoq", "🍽️"), "sumka": ("Sumka", "👜"),
+    "kosmetika": ("Kosmetika", "💄"), "aksessuar": ("Aksessuar", "🎀"),
+    "dekor": ("Dekor", "🧸"), "soat": ("Soat", "⌚"),
+    "scarf": ("Sharf / Ro'mol", "🧣"), "wig": ("Parik", "💇‍♀️"),
+    "hoodie": ("Hudi", "🧥"), "jempir": ("Jempir", "🧶"),
+    "koylak": ("Ko'ylak", "👗"), "yubka": ("Yubka", "👗"),
+    "shim": ("Shim", "👖"), "futbolka": ("Futbolka", "👕"),
+    "kurtka": ("Kurtka", "🧥"), "palto": ("Palto", "🧥"),
+    "shoes": ("Poyabzal", "👟"), "kiyim": ("Kiyim", "👚"),
+    "boshqa": ("Boshqa tovar", "✨"),
+}
+_saving_product_drafts: set[StorageKey] = set()
 
 
 # FSM States for Add Product Wizard
@@ -218,13 +235,13 @@ async def handle_boost_command(message: Message, state: Optional[FSMContext] = N
     If user had buffered photos in state, processes them immediately!
     """
     # 1. Direct photo attached with /boost
-    if isinstance(getattr(message, "photo", None), (list, tuple)) and len(message.photo) > 0:
+    if get_import_photo_id(message):
         await handle_importable_post(message, state)
         return
 
     # 2. Replied-to photo
     reply_msg = getattr(message, "reply_to_message", None)
-    if reply_msg and isinstance(getattr(reply_msg, "photo", None), (list, tuple)) and len(reply_msg.photo) > 0:
+    if reply_msg and get_import_photo_id(reply_msg):
         try:
             setattr(reply_msg, "_is_boost", True)
             msg_text = message.caption if isinstance(message.caption, str) else (message.text if isinstance(message.text, str) else "")
@@ -257,13 +274,13 @@ async def handle_boost_command(message: Message, state: Optional[FSMContext] = N
 
     # 4. Show boost status and prompt admin to send a photo
     has_gemini = bool(getattr(settings, "GEMINI_API_KEY", None) or os.environ.get("GEMINI_API_KEY"))
-    model_name = getattr(settings, "GEMINI_VISION_MODEL", "gemini-3.8-flash")
+    model_name = settings.GEMINI_VISION_MODEL or DEFAULT_GEMINI_MODEL
     yuan_rate = getattr(settings, "YUAN_TO_UZS_RATE", 1800)
 
     if has_gemini:
         status_text = (
-            "🚀 <b>AI Multimodal Vision Boost faol! (Gemini 3.8 Flash High 🧠)</b> 🌸✨\n\n"
-            f"🤖 <b>AI Modeli:</b> <code>{model_name} (High Reasoning)</code>\n"
+            "🚀 <b>AI Multimodal Vision Boost faol</b> 🌸✨\n\n"
+            f"🤖 <b>Sozlangan AI modeli:</b> <code>{escape(model_name)}</code>\n"
             f"💹 <b>Yuan kursi:</b> 1 ¥ = {yuan_rate:,} so'm\n"
             "📈 <b>Foyda marjasi:</b> 25% – 35% (avtomatik pog'onali)\n\n"
             "📸 <b>Qanday ishlaydi?</b>\n"
@@ -313,13 +330,7 @@ def is_importable_message(message: Message) -> bool:
     text = (message.caption or message.text or "").strip()
 
     # 1. Any photo/screenshot sent by admin is candidate for product import
-    if message.photo:
-        return True
-    if (
-        message.document
-        and getattr(message.document, "mime_type", None)
-        and str(message.document.mime_type).startswith("image/")
-    ):
+    if get_import_photo_id(message):
         return True
 
     # 2. Boost command in text or caption
@@ -398,7 +409,10 @@ def build_product_import_summary_keyboard(selected_margin: int = 30) -> InlineKe
         ),
     ])
     keyboard.append([
-        InlineKeyboardButton(text="✏️ O'zgartirish", callback_data="admin_add_product"),
+        InlineKeyboardButton(text="🏷️ Kategoriyani o'zgartirish", callback_data="wizard_edit_category"),
+    ])
+    keyboard.append([
+        InlineKeyboardButton(text="✏️ Qayta kiritish", callback_data="admin_add_product"),
         InlineKeyboardButton(text="❌ Bekor qilish", callback_data="admin_cancel"),
     ])
 
@@ -408,8 +422,9 @@ def build_product_import_summary_keyboard(selected_margin: int = 30) -> InlineKe
 def build_product_import_summary_text(data: dict) -> str:
     """Builds the text for the preview summary card."""
     photos = data.get("photos", [])
-    cat_slug = (data.get("category") or "kiyim").lower().replace("#", "").strip()
-    title = data.get("title") or f"{cat_slug.capitalize()} 🌸"
+    cat_slug = normalize_category(data.get("category"))
+    title = data.get("title") or "Mahsulot 🌸"
+    category_display = f"#{escape(cat_slug)}" if cat_slug else "Aniqlanmadi"
     source_price = data.get("source_price", 0)
     retail_price = data.get("price", 0)
     margin_percent = data.get("margin_percent", 30)
@@ -432,7 +447,7 @@ def build_product_import_summary_text(data: dict) -> str:
     profit_suffix = f" <i>(Foyda: +{profit_uzs_str})</i>" if profit_uzs_str else ""
 
     if is_non_clothing_category(cat_slug):
-        if cat_slug in ("kosmetika", "aksessuar", "dekor", "soat") and (not sizes or sizes == ["Standart"]):
+        if cat_slug in ("kosmetika", "aksessuar", "dekor", "soat", "idish", "boshqa") and (not sizes or sizes == ["Standart"]):
             size_line = ""
         else:
             size_line = f"🌸 <b>O'lcham:</b> {escape(sizes_display)}\n"
@@ -442,7 +457,7 @@ def build_product_import_summary_text(data: dict) -> str:
     summary = (
         f"✨ <b>{source_label}: Mahsulot ma'lumotlari tayyor!</b> 🌸\n\n"
         f"<blockquote>"
-        f"🏷️ <b>Kategoriya:</b> #{cat_slug}\n"
+        f"🏷️ <b>Kategoriya:</b> {category_display}\n"
         f"🌸 <b>Nomi:</b> {escape(title)}\n"
         f"📥 <b>Asl narxi (ta'minotchi):</b> {source_price_str}\n"
         f"💰 <b>Sotuv narxi ({margin_str}):</b> <b>{retail_price_str}</b>{profit_suffix}\n"
@@ -470,9 +485,67 @@ async def show_product_import_summary(message: Message, state: FSMContext) -> No
 
     markup = build_product_import_summary_keyboard(selected_margin)
 
+    if state is not None:
+        await state.set_state(ProductWizard.confirm)
     # Remove reply keyboard if active and show inline summary
     await message.answer("✅ <i>Ma'lumotlar qabul qilindi!</i>", reply_markup=ReplyKeyboardRemove())
     await message.answer(upgrade_to_premium_emojis(summary), reply_markup=markup)
+
+
+async def prompt_product_category(message: Message, state: FSMContext) -> None:
+    async with async_session_factory() as session:
+        result = await session.execute(select(Category).order_by(Category.sort_order))
+        choices = {**PRODUCT_CATEGORY_CHOICES, **{c.slug: (c.name, c.emoji) for c in result.scalars().all()}}
+    buttons = [
+        InlineKeyboardButton(text=f"{emoji} {name}", callback_data=f"cat_pick_{slug}")
+        for slug, (name, emoji) in choices.items()
+        if len(f"cat_pick_{slug}".encode()) <= 64
+    ]
+    await state.set_state(ProductWizard.category)
+    await message.answer(
+        "🏷️ <b>Kategoriyani tanlang:</b>",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[buttons[i:i + 2] for i in range(0, len(buttons), 2)]),
+    )
+
+
+def get_import_photo_id(message: Message) -> Optional[str]:
+    photos = getattr(message, "photo", None)
+    if isinstance(photos, (list, tuple)) and photos:
+        return photos[-1].file_id
+    document = getattr(message, "document", None)
+    mime_type = getattr(document, "mime_type", None)
+    if isinstance(mime_type, str) and mime_type.startswith("image/"):
+        return document.file_id
+    return None
+
+
+@router.callback_query(ProductWizard.confirm, F.data == "wizard_edit_category")
+async def handle_edit_import_category(callback: CallbackQuery, state: FSMContext):
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await prompt_product_category(callback.message, state)
+    await callback.answer()
+
+
+async def load_import_photo(message: Message, photo_ref: str | bytes) -> Optional[bytes]:
+    if isinstance(photo_ref, bytes):
+        return photo_ref
+    try:
+        path = Path(photo_ref)
+        if path.is_file():
+            return path.read_bytes()
+        cached = get_absolute_media_dir() / path.name
+        if path.name == photo_ref and cached.is_file():
+            return cached.read_bytes()
+        if message.bot:
+            downloaded = await message.bot.download(photo_ref)
+            if isinstance(downloaded, bytes):
+                return downloaded
+            if downloaded is not None:
+                downloaded.seek(0)
+                return downloaded.read()
+    except Exception as exc:
+        logger.warning("Could not read import photo (%s)", type(exc).__name__)
+    return None
 
 
 @router.callback_query(F.data.regexp(r"^(?:wizard|import)_margin_(\d+)$"))
@@ -659,17 +732,20 @@ async def process_product_import(
         sizes = parsed["sizes"]
         colors = parsed.get("colors", [])
         cargo_rate = parsed.get("cargo_rate", 12000)
-        cat_slug = parsed.get("category") or ""
+        caption_category = parsed.get("category") or ""
+        cat_slug = "" if caption_category == "kiyim" else caption_category
         title = parsed.get("title") or (f"{cat_slug.capitalize()} 🌸" if cat_slug else "Mahsulot 🌸")
         has_custom_title = bool(
             parsed.get("title")
+            and len(parsed.get("title", "").strip()) >= 2
             and parsed.get("title", "").strip().lower() != "boost"
-            and parsed.get("title") not in (f"{cat_slug.capitalize()} 🌸", "Mahsulot 🌸")
+            and parsed.get("title") not in (f"{caption_category.capitalize()} 🌸", "Mahsulot 🌸")
         )
 
-        spec_photo_refs: set = set()
-        ocr_spec_photo = None
-        photos_to_check = []
+        spec_photo_refs: set[str | bytes] = set()
+        classified_photo_refs: set[str | bytes] = set()
+        vision_category_priority = -1
+        vision_title_priority = -1
 
         if photos and not status_msg:
             try:
@@ -679,58 +755,32 @@ async def process_product_import(
 
         # Multimodal AI Vision extraction if photos are present and any core info is missing or generic
         if photos and (not source_price or not sizes or not colors or sizes == ["Standart"] or len(colors) <= 1 or not cat_slug):
-            if len(photos) > 1:
-                photos_to_check.append(photos[-1])
-                if photos[0] not in photos_to_check:
-                    photos_to_check.append(photos[0])
-                for p in photos[1:-1]:
-                    if p not in photos_to_check:
-                        photos_to_check.append(p)
-            elif photos:
-                photos_to_check = [photos[0]]
+            # Supplier details are usually last. Prefer a clean product photo for the item's identity.
+            photos_to_check = dict.fromkeys(p.file_id if hasattr(p, "file_id") else p for p in [photos[-1], *photos[:-1]])
 
-            for photo_item in photos_to_check:
+            for photo_ref in photos_to_check:
                 # If price, sizes and colors are all found (and not generic Standart unless non-clothing), stop early
-                if source_price and sizes and colors and (sizes != ["Standart"] or is_non_clothing_category(cat_slug)):
+                if (cat_slug and (caption_category == cat_slug or vision_category_priority == 1)
+                        and source_price and sizes and colors
+                        and (sizes != ["Standart"] or is_non_clothing_category(cat_slug))):
                     break
 
-                image_bytes: Optional[bytes] = None
-                photo_ref = photo_item.file_id if hasattr(photo_item, "file_id") else photo_item
-                if isinstance(photo_ref, bytes):
-                    image_bytes = photo_ref
-                elif isinstance(photo_ref, str) and (Path(photo_ref).is_file() or os.path.isfile(photo_ref)):
-                    try:
-                        image_bytes = Path(photo_ref).read_bytes()
-                    except Exception as e:
-                        logger.warning(f"Failed to read local photo {photo_ref}: {e}")
-                elif message.bot and isinstance(photo_ref, str):
-                    try:
-                        dl_res = await message.bot.download(photo_ref)
-                        if dl_res:
-                            if hasattr(dl_res, "read"):
-                                if hasattr(dl_res, "seek"):
-                                    dl_res.seek(0)
-                                image_bytes = dl_res.read()
-                            elif hasattr(dl_res, "getvalue"):
-                                image_bytes = dl_res.getvalue()
-                            elif isinstance(dl_res, bytes):
-                                image_bytes = dl_res
-                    except Exception as e:
-                        logger.warning(f"Could not download photo {photo_ref} via bot: {e}")
-
+                image_bytes = await load_import_photo(message, photo_ref)
                 if not image_bytes:
                     continue
 
-                if image_bytes and is_phone_screenshot(image_bytes):
+                classified_photo_refs.add(photo_ref)
+                if is_phone_screenshot(image_bytes):
                     spec_photo_refs.add(photo_ref)
 
                 try:
                     vision_res = await extract_product_from_image(image_bytes)
                     if vision_res.get("success"):
-                        if vision_res.get("is_spec_screenshot"):
+                        if vision_res.get("is_spec_screenshot") is True:
                             spec_photo_refs.add(photo_ref)
-                            if photo_item == photos[-1] and len(photos) > 1:
-                                ocr_spec_photo = photo_ref
+                        elif vision_res.get("is_spec_screenshot") is False:
+                            spec_photo_refs.discard(photo_ref)
+                        identity_priority = int(photo_ref not in spec_photo_refs)
 
                         # Fill missing price
                         if not source_price and vision_res.get("source_price"):
@@ -750,20 +800,17 @@ async def process_product_import(
                             if not colors:
                                 colors = list(v_colors)
                             else:
-                                for c in v_colors:
-                                    if c not in colors:
-                                        colors.append(c)
+                                colors = list(dict.fromkeys([*colors, *v_colors]))
                         # Fill missing or placeholder title (including accidental '/boost' title)
-                        if (
-                            not has_custom_title
-                            or title.strip().lower() == "boost"
-                            or (parsed.get("title") or "").strip().lower() == "boost"
-                        ) and vision_res.get("title"):
-                            title = vision_res["title"]
-                            has_custom_title = True
-                        # Fill category if missing from caption or generic
-                        if (not parsed.get("category") or cat_slug in ("kiyim", "jempir", "")) and vision_res.get("category"):
-                            cat_slug = vision_res["category"]
+                        vision_slug = normalize_category(vision_res.get("category"))
+                        vision_title = vision_res.get("title")
+                        if not has_custom_title and vision_title and identity_priority > vision_title_priority:
+                            title = vision_title
+                            vision_title_priority = identity_priority
+                        if (caption_category in ("", "kiyim") and vision_slug not in ("", "kiyim")
+                                and identity_priority > vision_category_priority):
+                            cat_slug = vision_slug
+                            vision_category_priority = identity_priority
                         # Fill cargo rate or weight
                         if not parsed.get("cargo_rate") and vision_res.get("cargo_rate"):
                             cargo_rate = vision_res["cargo_rate"]
@@ -776,7 +823,7 @@ async def process_product_import(
                     logger.warning(f"AI Vision extraction encountered an issue: {e}")
 
         if is_non_clothing_category(cat_slug):
-            if not sizes or sizes == ["Standart"]:
+            if not sizes or cat_slug == "idish":
                 sizes = ["Standart"]
             if not colors:
                 colors = ["Rasmda ko'rsatilgan"]
@@ -788,32 +835,12 @@ async def process_product_import(
                 pass
             status_msg = None
 
-        # Clean product photos: if there are model photos and a spec/checkout screenshot,
-        # EXCLUDE the spec screenshot from product.photos! Only keep clean clothing/model photos for the customer post.
+        # Preserve the original album when no clean product photo is available.
         if photos and len(photos) > 1:
             for p_item in photos:
                 p_ref = p_item.file_id if hasattr(p_item, "file_id") else p_item
-                if p_ref not in spec_photo_refs:
-                    p_bytes = None
-                    if isinstance(p_ref, bytes):
-                        p_bytes = p_ref
-                    elif isinstance(p_ref, str) and (Path(p_ref).is_file() or os.path.isfile(p_ref)):
-                        try:
-                            p_bytes = Path(p_ref).read_bytes()
-                        except Exception:
-                            pass
-                    elif message.bot and isinstance(p_ref, str):
-                        try:
-                            dl = await message.bot.download(p_ref)
-                            if dl:
-                                if hasattr(dl, "read"):
-                                    if hasattr(dl, "seek"):
-                                        dl.seek(0)
-                                    p_bytes = dl.read()
-                                elif hasattr(dl, "getvalue"):
-                                    p_bytes = dl.getvalue()
-                        except Exception:
-                            pass
+                if p_ref not in classified_photo_refs:
+                    p_bytes = await load_import_photo(message, p_ref)
                     if p_bytes and is_phone_screenshot(p_bytes):
                         spec_photo_refs.add(p_ref)
 
@@ -826,14 +853,6 @@ async def process_product_import(
                     f"Excluded {len(photos) - len(clean_photos)} Chinese spec/checkout screenshot(s) from product photos."
                 )
                 photos = clean_photos
-            elif ocr_spec_photo and len(photos) > 1:
-                clean_candidates = [
-                    p for p in photos
-                    if (p.file_id if hasattr(p, "file_id") else p) != ocr_spec_photo
-                ]
-                if clean_candidates:
-                    photos = clean_candidates
-                    logger.info("Excluded OCR spec screenshot from product photos.")
 
         # Clean description: never set description as /boost
         clean_desc = (raw_text or "").strip()
@@ -842,9 +861,6 @@ async def process_product_import(
         clean_desc = strip_private_pricing_data(clean_desc)
         clean_title = strip_private_pricing_data(title) or title
         final_desc = clean_desc or clean_title
-
-        if not cat_slug:
-            cat_slug = "kiyim"
 
         if state is not None:
             await state.update_data(
@@ -861,6 +877,7 @@ async def process_product_import(
                 cargo_rate=cargo_rate,
                 description=final_desc,
                 source_label=source_label,
+                import_text=raw_text,
             )
 
         # Require at least one product photo! Never allow text-only products without photos
@@ -878,12 +895,6 @@ async def process_product_import(
             )
             return
 
-        # Fast-track: if photos and all key info are present (from text or AI Vision), show summary directly!
-        if photos and retail_price and sizes and colors:
-            if state is not None:
-                await show_product_import_summary(message, state)
-            return
-
         # If price was not detected: prompt for price
         if not retail_price:
             if state is not None:
@@ -898,6 +909,16 @@ async def process_product_import(
                     resize_keyboard=True,
                 ),
             )
+            return
+
+        if not cat_slug:
+            if state is not None:
+                await prompt_product_category(message, state)
+            return
+
+        if sizes and colors:
+            if state is not None:
+                await show_product_import_summary(message, state)
             return
 
         # If sizes were not detected: prompt for sizes (only for clothing/shoes)
@@ -992,9 +1013,10 @@ async def handle_importable_post(
         )
         has_link = bool(extract_telegram_post_links(text) or any(d in text.lower() for d in CHINESE_MARKET_DOMAINS))
         has_price = bool(re.search(r"(?:yuan|юань|rmb|[¥￥元]|\b\d{4,}\s*(?:so['’`]?m|som))", text, re.IGNORECASE))
-        is_boost = bool("/boost" in text.lower())
+        is_boost = bool("/boost" in text.lower() or getattr(message, "_is_boost", False) is True)
         # If it's a plain photo upload without import signals or media group, delegate to wizard photo collector
-        if not is_fwd and not has_link and not has_price and not is_boost and not getattr(message, "media_group_id", None):
+        if (get_import_photo_id(message) and not is_fwd and not has_link and not has_price
+                and not is_boost and not getattr(message, "media_group_id", None)):
             await process_wizard_photo(message, state)
             return
     elif current_state is not None:
@@ -1007,7 +1029,7 @@ async def handle_importable_post(
             or getattr(message, "forward_date", None)
         )
         has_ext_link = bool(extract_telegram_post_links(text_check) or any(d in text_check.lower() for d in CHINESE_MARKET_DOMAINS))
-        has_media_item = bool(message.photo or getattr(message, "media_group_id", None))
+        has_media_item = bool(get_import_photo_id(message) or getattr(message, "media_group_id", None))
 
         # If it's a plain text answer, route directly to the active wizard step and NEVER clear state!
         if not has_media_item and not is_fwd_msg and not has_ext_link:
@@ -1028,22 +1050,7 @@ async def handle_importable_post(
                     await state.clear()
                     await message.answer("Bekor qilindi.", reply_markup=ReplyKeyboardRemove())
                     return
-                async with async_session_factory() as session:
-                    res = await session.execute(select(Category).order_by(Category.sort_order))
-                    categories = res.scalars().all()
-                cat_buttons = []
-                cat_row = []
-                for c in categories:
-                    cat_row.append(InlineKeyboardButton(text=f"#{c.slug} {c.emoji}", callback_data=f"cat_pick_{c.slug}"))
-                    if len(cat_row) == 2:
-                        cat_buttons.append(cat_row)
-                        cat_row = []
-                if cat_row:
-                    cat_buttons.append(cat_row)
-                await message.answer(
-                    "🏷️ <b>Iltimos, quyidagi tugmalardan kategoriyani tanlang:</b>",
-                    reply_markup=InlineKeyboardMarkup(inline_keyboard=cat_buttons),
-                )
+                await prompt_product_category(message, state)
                 return
             elif current_state == ProductWizard.weight.state:
                 await process_wizard_weight(message, state)
@@ -1068,17 +1075,8 @@ async def handle_importable_post(
     if not isinstance(extra_text, str):
         extra_text = ""
 
-    has_photo = bool(
-        message.photo
-        or (
-            message.document
-            and getattr(message.document, "mime_type", None)
-            and str(message.document.mime_type).startswith("image/")
-        )
-    )
-
-    if has_photo:
-        photo_file_id = message.photo[-1].file_id if message.photo else message.document.file_id
+    photo_file_id = get_import_photo_id(message)
+    if photo_file_id:
         mg_id = getattr(message, "media_group_id", None)
 
         now = time.time()
@@ -1265,17 +1263,26 @@ async def process_wizard_photo(message: Message, state: FSMContext):
     photos.append(file_id)
     await state.update_data(photos=photos)
 
-    # If this photo was uploaded to satisfy a text-first import where price is already known:
-    if data.get("price") and data.get("source_label"):
-        cat_slug = (data.get("category") or "").lower().replace("#", "").strip()
-        if is_non_clothing_category(cat_slug):
-            if not data.get("sizes"):
-                await state.update_data(sizes=["Standart"])
-            if not data.get("colors"):
-                await state.update_data(colors=["Rasmda ko'rsatilgan"])
+    if data.get("source_label") and "import_text" in data:
+        caption = message.caption if isinstance(message.caption, str) else ""
+        raw_text = "\n".join(part for part in (data["import_text"], caption) if part)
+        await process_product_import(message, state, raw_text, photos, source_label=data["source_label"])
+        return
+
+    # Older text-first drafts may only contain the already parsed product data.
+    if data.get("source_label") and data.get("price"):
+        category = data.get("category")
+        if category in (None, "", "kiyim"):
+            await prompt_product_category(message, state)
+            return
+        if is_non_clothing_category(category):
+            await state.update_data(
+                sizes=data.get("sizes") or ["Standart"],
+                colors=data.get("colors") or ["Rasmda ko'rsatilgan"],
+            )
             await show_product_import_summary(message, state)
             return
-        elif data.get("sizes") and data.get("colors"):
+        if data.get("sizes") and data.get("colors"):
             await show_product_import_summary(message, state)
             return
 
@@ -1308,6 +1315,9 @@ async def process_wizard_title(message: Message, state: FSMContext):
         return
 
     title = message.text.strip()
+    if len(title) < 2:
+        await message.answer("⚠️ Mahsulot nomi kamida 2 ta belgidan iborat bo'lishi kerak. Iltimos, to'liqroq nom kiriting:")
+        return
     await state.update_data(title=title)
     await state.set_state(ProductWizard.price)
     await message.answer(
@@ -1366,34 +1376,8 @@ async def process_wizard_price(message: Message, state: FSMContext):
         cat_slug = (data.get("category") or "").lower().replace("#", "").strip()
         is_non_cloth = is_non_clothing_category(cat_slug)
 
-        if not cat_slug or cat_slug in ("kiyim", ""):
-            quick_cats = [
-                [
-                    InlineKeyboardButton(text="👜 Sumka", callback_data="cat_pick_sumka"),
-                    InlineKeyboardButton(text="💄 Kosmetika", callback_data="cat_pick_kosmetika"),
-                ],
-                [
-                    InlineKeyboardButton(text="🎀 Aksessuar", callback_data="cat_pick_aksessuar"),
-                    InlineKeyboardButton(text="⌚ Soat", callback_data="cat_pick_soat"),
-                ],
-                [
-                    InlineKeyboardButton(text="🧸 Dekor", callback_data="cat_pick_dekor"),
-                    InlineKeyboardButton(text="🧣 Sharf / Ro'mol", callback_data="cat_pick_scarf"),
-                ],
-                [
-                    InlineKeyboardButton(text="👗 Ko'ylak", callback_data="cat_pick_koylak"),
-                    InlineKeyboardButton(text="🧥 Jempir / Hudi", callback_data="cat_pick_jempir"),
-                ],
-                [
-                    InlineKeyboardButton(text="👟 Poyabzal", callback_data="cat_pick_shoes"),
-                    InlineKeyboardButton(text="✨ Boshqa tovar", callback_data="cat_pick_kiyim"),
-                ],
-            ]
-            await state.set_state(ProductWizard.category)
-            await message.answer(
-                "🏷️ <b>Kategoriyani tanlang:</b>",
-                reply_markup=InlineKeyboardMarkup(inline_keyboard=quick_cats),
-            )
+        if cat_slug in ("", "kiyim"):
+            await prompt_product_category(message, state)
             return
 
         if is_non_cloth:
@@ -1456,33 +1440,26 @@ async def process_wizard_price(message: Message, state: FSMContext):
         await show_product_import_summary(message, state)
         return
 
-    # Standard manual wizard flow:
-    async with async_session_factory() as session:
-        res = await session.execute(select(Category).order_by(Category.sort_order))
-        categories = res.scalars().all()
-
-    buttons = []
-    row = []
-    for c in categories:
-        row.append(InlineKeyboardButton(text=f"#{c.slug} {c.emoji}", callback_data=f"cat_pick_{c.slug}"))
-        if len(row) == 2:
-            buttons.append(row)
-            row = []
-    if row:
-        buttons.append(row)
-
-    await state.set_state(ProductWizard.category)
-    await message.answer(
-        f"🏷️ <b>4/8 qadam:</b> Kategoriyani tanlang:",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
-    )
+    await prompt_product_category(message, state)
 
 
 @router.callback_query(ProductWizard.category, F.data.startswith("cat_pick_"))
 async def process_wizard_category(callback: CallbackQuery, state: FSMContext):
-    slug = callback.data.replace("cat_pick_", "")
-    await state.update_data(category=slug)
+    slug = callback.data.removeprefix("cat_pick_")
+    if slug not in PRODUCT_CATEGORY_CHOICES:
+        async with async_session_factory() as session:
+            if await session.get(Category, slug) is None:
+                await callback.answer("Kategoriya topilmadi.", show_alert=True)
+                return
     data = await state.get_data()
+    previous_category = data.get("category")
+    if data.get("title") in ("Mahsulot 🌸", "Kiyim", "Kiyim 🌸", f"{(previous_category or '').capitalize()} 🌸"):
+        name = PRODUCT_CATEGORY_CHOICES.get(slug, (slug.capitalize(), ""))[0]
+        await state.update_data(category=slug, title=f"{name} 🌸")
+    else:
+        await state.update_data(category=slug)
+    if not is_non_clothing_category(slug) and is_non_clothing_category(previous_category):
+        data = await state.update_data(sizes=[])
 
     if is_non_clothing_category(slug):
         # Non-clothing (sumka, kosmetika, aksessuar, etc.): default sizes to Standart and SKIP sizes!
@@ -1571,23 +1548,7 @@ async def process_wizard_sizes(message: Message, state: FSMContext):
         await message.answer("Bekor qilindi.", reply_markup=ReplyKeyboardRemove())
         return
     if message.text == "⬅️ Orqaga":
-        async with async_session_factory() as session:
-            res = await session.execute(select(Category).order_by(Category.sort_order))
-            categories = res.scalars().all()
-        buttons = []
-        row = []
-        for c in categories:
-            row.append(InlineKeyboardButton(text=f"#{c.slug} {c.emoji}", callback_data=f"cat_pick_{c.slug}"))
-            if len(row) == 2:
-                buttons.append(row)
-                row = []
-        if row:
-            buttons.append(row)
-        await state.set_state(ProductWizard.category)
-        await message.answer(
-            "🏷️ <b>4/8 qadam:</b> Kategoriyani tanlang:",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
-        )
+        await prompt_product_category(message, state)
         return
 
     text = message.text.strip()
@@ -1761,14 +1722,25 @@ async def process_wizard_description(message: Message, state: FSMContext):
     await show_product_import_summary(message, state)
 
 
-@router.callback_query(F.data.in_(["wizard_save", "wizard_save_fast"]))
+@router.callback_query(ProductWizard.confirm, F.data.in_(["wizard_save", "wizard_save_fast"]))
 async def handle_save_product(callback: CallbackQuery, state: FSMContext):
+    if state.key in _saving_product_drafts:
+        await callback.answer("Mahsulot saqlanmoqda.")
+        return
+    _saving_product_drafts.add(state.key)
+    try:
+        await save_product_draft(callback, state)
+    finally:
+        _saving_product_drafts.discard(state.key)
+
+
+async def save_product_draft(callback: CallbackQuery, state: FSMContext) -> None:
     data = await state.get_data()
-    if not data or not data.get("title") or not data.get("price"):
+    if not all(data.get(key) for key in ("title", "category", "price", "photos")):
         await callback.answer("Ma'lumotlar topilmadi, qaytadan urinib ko'ring.", show_alert=True)
         return
 
-    category_slug = (data.get("category") or "kiyim").lower().replace("#", "").strip()
+    category_slug = data["category"]
     prod_sizes = list(data.get("sizes") or [])
     if not prod_sizes and is_non_clothing_category(category_slug):
         prod_sizes = ["Standart"]
@@ -1790,20 +1762,24 @@ async def handle_save_product(callback: CallbackQuery, state: FSMContext):
                 "kosmetika": "💄", "tuxedo": "🤵", "shim": "👖", "pants": "👖",
                 "soat": "⌚", "dekor": "🧸",
             }
-            emoji = slug_emojis.get(category_slug, "🌸")
+            name, emoji = PRODUCT_CATEGORY_CHOICES.get(
+                category_slug, (category_slug.capitalize(), slug_emojis.get(category_slug, "🌸")),
+            )
             max_order_res = await session.execute(select(func.coalesce(func.max(Category.sort_order), 0)))
             max_order = max_order_res.scalar() or 0
             session.add(Category(
                 slug=category_slug,
-                name=category_slug.capitalize(),
+                name=name,
                 emoji=emoji,
                 sort_order=max_order + 1,
             ))
-            await session.commit()
 
         # 2. Save product with source_price and retail price
+        saved_title = (strip_private_pricing_data(data["title"]) or data["title"]).strip()
+        if len(saved_title) < 2:
+            saved_title = f"{category_slug.capitalize()} 🌸" if category_slug else "Mahsulot 🌸"
         prod = Product(
-            title=strip_private_pricing_data(data["title"]) or data["title"],
+            title=saved_title,
             description=strip_private_pricing_data(data.get("description", "")),
             price=data["price"],
             old_price=data.get("old_price"),
@@ -1817,7 +1793,12 @@ async def handle_save_product(callback: CallbackQuery, state: FSMContext):
             is_new=True,
         )
         session.add(prod)
-        await session.commit()
+        try:
+            await session.commit()
+        except SQLAlchemyError:
+            logger.exception("Could not save product draft")
+            await callback.answer("Mahsulotni saqlab bo'lmadi. Qaytadan urinib ko'ring.", show_alert=True)
+            return
         await session.refresh(prod)
         prod_id = prod.id
 

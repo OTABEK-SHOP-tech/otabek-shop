@@ -10,11 +10,11 @@ ENV_FILE_PATH = BASE_DIR / ".env"
 
 class Settings(BaseSettings):
     BOT_TOKEN: str = Field(
-        default="9277851759:AAHjlbBoYpim8N5Xg-GCVodWaYU8Kxhq1VA",
+        default="",
         description="Telegram Bot API Token from @BotFather"
     )
     OWNER_SETUP_CODE: str = Field(
-        default="moonlight_owner_secret_998877_setup",
+        default="",
         description="One-time secret token for claiming shop ownership"
     )
     WEBAPP_URL: str = Field(
@@ -45,7 +45,7 @@ class Settings(BaseSettings):
         description="Google Gemini API key for multimodal vision OCR and extraction"
     )
     GEMINI_VISION_MODEL: str = Field(
-        default="gemini-3.8-flash",
+        default="gemini-3.5-flash-lite",
         description="Gemini model for multimodal vision analysis"
     )
     YUAN_TO_UZS_RATE: int = Field(

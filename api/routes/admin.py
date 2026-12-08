@@ -556,7 +556,7 @@ async def admin_get_stats(
     res_top = await db.execute(
         select(Product).order_by(desc(Product.views)).limit(5)
     )
-    top_viewed = [enrich_product_out(p, cargo_rate) for p in res_top.scalars().all()]
+    top_viewed = [enrich_product_out(p, cargo_rate, is_admin=True) for p in res_top.scalars().all()]
 
     # Most wishlisted
     res_wish = await db.execute(

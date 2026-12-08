@@ -134,7 +134,31 @@ def mask_customer_name(name: Optional[str]) -> str:
     return clean[0] + "*" * min(5, len(clean) - 2) + clean[-1]
 
 
+DISHWARE_ALIASES = frozenset({
+    "idish", "idishlar", "idish-tovoq", "idish tovoq", "tovoq", "tovoqlar", "tovog'i",
+    "likopcha", "likopchalar", "piyola", "piyolalar", "choynak", "choynaklar", "krujka", "krujkalar",
+    "stakan", "stakanlar", "qozon", "qozonlar", "tova", "tovalar", "kosa", "kosalar",
+    "qoshiq", "qoshiqlar", "sanchqi", "sanchqilar", "oshxona anjomlari",
+    "dishware", "tableware", "kitchenware", "cookware", "dinnerware", "drinkware", "cutlery",
+    "plates", "plate set", "bowls", "mug", "mugs", "cups", "teapot", "tea set", "pan set",
+    "посуда", "тарелка", "тарелки", "кружка", "кружки", "чашка", "чашки", "пиала",
+    "чайник", "сервиз", "стакан", "стаканы", "кастрюля", "сковорода", "столовые приборы",
+    "идиш", "идишлар", "товоқ", "пиёла", "чойнак", "қозон", "қошиқ",
+    "餐具", "厨具", "锅具", "碗碟", "餐盘", "盘子", "饭碗", "杯子", "茶壶", "茶具", "马克杯", "水杯", "汤锅", "炒锅",
+})
+_LATIN_APOSTROPHES = str.maketrans({"’": "'", "‘": "'", "ʻ": "'", "ʼ": "'", "`": "'"})
+_DISHWARE_TEXT_RE = re.compile("|".join(
+    re.escape(term) if "\u4e00" <= term[0] <= "\u9fff" else rf"(?<![^\W_]){re.escape(term)}(?![^\W_])"
+    for term in sorted(DISHWARE_ALIASES, key=lambda value: (-len(value), value))
+))
+
+
+def mentions_dishware(text: str) -> bool:
+    return bool(_DISHWARE_TEXT_RE.search(text.lower().translate(_LATIN_APOSTROPHES)))
+
+
 CYRILLIC_TO_LATIN_CATEGORY = {
+    **dict.fromkeys(DISHWARE_ALIASES, "idish"),
     # Non-clothing categories
     # 1. Sumka (bags)
     "sumka": "sumka",
@@ -333,7 +357,7 @@ CYRILLIC_TO_LATIN_CATEGORY = {
 }
 
 NON_CLOTHING_CATEGORIES = {
-    "sumka", "aksessuar", "kosmetika", "wig", "scarf", "soat", "dekor",
+    "sumka", "aksessuar", "kosmetika", "wig", "scarf", "soat", "dekor", "idish", "boshqa",
 }
 
 
@@ -341,7 +365,7 @@ def normalize_category(cat: Optional[str]) -> str:
     """Normalizes category slug from Cyrillic/Uzbek/English aliases."""
     if not cat:
         return ""
-    raw = str(cat).lower().replace("#", "").strip()
+    raw = cat.lower().translate(_LATIN_APOSTROPHES).lstrip("#").strip()
     return CYRILLIC_TO_LATIN_CATEGORY.get(raw, raw)
 
 
@@ -638,7 +662,7 @@ def build_channel_caption(
     in customer-facing channel captions. Only the clean retail price is displayed.
     """
     clean_cat = strip_private_pricing_data(category_slug).replace("#", "").strip()
-    tag_line = f"#{clean_cat} 🌸"
+    tag_line = f"#{escape(clean_cat)} 🌸"
 
     clean_title = ""
     if title:
@@ -668,7 +692,7 @@ def build_channel_caption(
             quote_lines.append(f"✨ <b>{escape(clean_title)}</b>")
         quote_lines.append(f"🎟️ <b>Narx:</b> {format_price(price)}")
         if is_non_clothing_category(clean_cat):
-            if clean_cat in ("kosmetika", "aksessuar", "dekor", "soat"):
+            if normalize_category(clean_cat) in ("kosmetika", "aksessuar", "dekor", "soat", "idish", "boshqa"):
                 if sizes and sizes != ["Standart"]:
                     quote_lines.append(f"🌸 <b>O'lcham:</b> {escape(sizes_display)}")
             else:
@@ -739,6 +763,25 @@ def strip_trailing_price_from_title(title: str) -> str:
     return t
 
 
+_SIZE_ONLY_TITLE_RE = re.compile(
+    r"^(?:(?:XXS|XS|S|M|L|XL|XXL|2XL|3XL|4XL|5XL|Standart|Free)"
+    r"(?:\s*[-/,]\s*(?:XXS|XS|S|M|L|XL|XXL|2XL|3XL|4XL|5XL|Standart|Free))*)$",
+    re.IGNORECASE,
+)
+_LEADING_TAGS_RE = re.compile(r"^(?:#[\w]+(?:-[\w]+)*\s*)+", re.UNICODE)
+
+
+def _is_valid_title_candidate(candidate: Optional[str]) -> bool:
+    if not candidate:
+        return False
+    s = candidate.strip()
+    if len(s) < 2 or s.lower() == "boost":
+        return False
+    if _SIZE_ONLY_TITLE_RE.match(s):
+        return False
+    return True
+
+
 def parse_channel_post(text: str, apply_margin: bool = False) -> Dict[str, Any]:
     """
     Magic shortcut parser: when admin forwards a channel post or pastes text,
@@ -768,18 +811,20 @@ def parse_channel_post(text: str, apply_margin: bool = False) -> Dict[str, Any]:
 
     # 1. Extract hashtag (e.g. #scarf, #jempir, #wig, #sumka, #hoodie, #худи, #парик, #sharf)
     ignored_tags = {"отзыв", "otziv", "otzyv", "skidka", "sale", "aksiya", "yangilik", "repost"}
-    all_tags = re.findall(r"#([a-zA-Z0-9_\u0400-\u04FF]+)", text)
+    all_tags = re.findall(r"#([\w]+(?:-[\w]+)*)", text)
     product_tags = [t.lower() for t in all_tags if t.lower() not in ignored_tags]
     detected_cat = ""
-    if product_tags:
+    if "idish" in map(normalize_category, product_tags):
+        detected_cat = "idish"
+    elif product_tags:
         detected_cat = normalize_category(product_tags[0])
-    elif all_tags:
-        detected_cat = normalize_category(all_tags[0])
 
     # 2. If no hashtag found, scan text for category keywords
-    if not detected_cat:
-        lower_text = text.lower()
+    if detected_cat in ("", "kiyim"):
+        lower_text = text.lower().translate(_LATIN_APOSTROPHES)
         for kw, cat_target in sorted(CYRILLIC_TO_LATIN_CATEGORY.items(), key=lambda x: -len(x[0])):
+            if cat_target == "idish":
+                continue
             pattern = r"(?:\b|_)" + re.escape(kw) + r"(?:\b|_)"
             if re.search(pattern, lower_text):
                 detected_cat = cat_target
@@ -927,13 +972,13 @@ def parse_channel_post(text: str, apply_margin: bool = False) -> Dict[str, Any]:
     # 8. Extract clean title (never leak supplier price or profit margin)
     for idx, line in enumerate(lines):
         if line.startswith("#"):
-            cleaned = re.sub(r"^#[a-zA-Z0-9_\u0400-\u04FF]+\s*", "", line).strip()
+            cleaned = _LEADING_TAGS_RE.sub("", line).strip()
             # Remove decorative symbols
             cleaned = re.sub(r"^[\s✨🌸🎀]+", "", cleaned).strip()
             cleaned = re.sub(r"[\s✨🌸🎀]+$", "", cleaned).strip()
             cleaned = strip_private_pricing_data(cleaned)
             cleaned = strip_trailing_price_from_title(cleaned)
-            if cleaned and cleaned.strip().lower() != "boost":
+            if _is_valid_title_candidate(cleaned):
                 result["title"] = cleaned[0].upper() + cleaned[1:] if len(cleaned) > 1 else cleaned.upper()
                 break
             # Check next line if first line only had hashtag
@@ -944,7 +989,7 @@ def parse_channel_post(text: str, apply_margin: bool = False) -> Dict[str, Any]:
                     c_next = re.sub(r"[\s✨🌸🎀]+$", "", c_next).strip()
                     c_next = strip_private_pricing_data(c_next)
                     c_next = strip_trailing_price_from_title(c_next)
-                    if c_next and c_next.strip().lower() != "boost" and not re.search(r"^(?:[¥￥$€]\s*\d+|\d+(?:[.,]\d+)?\s*(?:yuan|юань|rmb|[元块]|so['’`]?m|som|сум|k|ming))\s*$", c_next, re.IGNORECASE):
+                    if _is_valid_title_candidate(c_next) and not re.search(r"^(?:[¥￥$€]\s*\d+|\d+(?:[.,]\d+)?\s*(?:yuan|юань|rmb|[元块]|so['’`]?m|som|сум|k|ming))\s*$", c_next, re.IGNORECASE):
                         result["title"] = c_next[0].upper() + c_next[1:] if len(c_next) > 1 else c_next.upper()
                         break
 
@@ -955,14 +1000,16 @@ def parse_channel_post(text: str, apply_margin: bool = False) -> Dict[str, Any]:
                 c_line = re.sub(r"[\s✨🌸🎀]+$", "", c_line).strip()
                 c_line = strip_private_pricing_data(c_line)
                 c_line = strip_trailing_price_from_title(c_line)
-                if c_line and c_line.strip().lower() != "boost" and not re.search(r"^(?:[¥￥$€]\s*\d+|\d+(?:[.,]\d+)?\s*(?:yuan|юань|rmb|[元块]|so['’`]?m|som|сум|k|ming))\s*$", c_line, re.IGNORECASE):
+                if _is_valid_title_candidate(c_line) and not re.search(r"^(?:[¥￥$€]\s*\d+|\d+(?:[.,]\d+)?\s*(?:yuan|юань|rmb|[元块]|so['’`]?m|som|сум|k|ming))\s*$", c_line, re.IGNORECASE):
                     result["title"] = c_line[0].upper() + c_line[1:] if len(c_line) > 1 else c_line.upper()
                     break
 
-    # If title is missing, blanked, or still a literal 'boost' token, fall back to category/generic
+    # If title is missing, blanked, or invalid (e.g. 'L' or 'boost'), fall back to category/generic
     clean_t = strip_trailing_price_from_title(result.get("title", ""))
-    if not clean_t or clean_t.strip().lower() == "boost":
-        cat_disp = result.get("category") or ""
+    if detected_cat not in CYRILLIC_TO_LATIN_CATEGORY.values() and mentions_dishware(clean_t):
+        result["category"] = "idish"
+    if not _is_valid_title_candidate(clean_t):
+        cat_disp = result.get("category") if result.get("category") != "kiyim" else ""
         result["title"] = f"{cat_disp.capitalize()} 🌸" if cat_disp else "Mahsulot 🌸"
     else:
         result["title"] = clean_t
