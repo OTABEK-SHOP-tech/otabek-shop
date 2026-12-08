@@ -23,13 +23,13 @@ export const CategoryChips: React.FC<CategoryChipsProps> = ({
 }) => {
   const visibleCategories = categories.filter((category) => category.product_count > 0 || category.slug === selectedCategory);
   const choices = [
-    { slug: null, label: allLabel },
-    ...visibleCategories.map(({ slug, name }) => ({ slug, label: getCategoryName(slug, language, name) })),
+    { slug: null, label: allLabel, emoji: '🌸' },
+    ...visibleCategories.map(({ slug, name, emoji }) => ({ slug, label: getCategoryName(slug, language, name), emoji: emoji || '🌸' })),
   ];
 
   return (
-    <nav aria-label={navigationLabel} className="no-scrollbar flex items-center gap-2 overflow-x-auto px-4 py-2.5 sm:px-6">
-      {choices.map(({ slug, label }) => {
+    <nav aria-label={navigationLabel} className="no-scrollbar flex snap-x snap-proximity items-center gap-2 overflow-x-auto scroll-px-4 px-4 py-3 sm:scroll-px-6 sm:px-6">
+      {choices.map(({ slug, label, emoji }) => {
         const isSelected = selectedCategory === slug;
         return (
           <button
@@ -40,13 +40,14 @@ export const CategoryChips: React.FC<CategoryChipsProps> = ({
               haptic.selection();
               onSelectCategory(slug);
             }}
-            className={`min-h-11 shrink-0 whitespace-nowrap rounded-full border px-4 text-sm font-bold ${
+            className={`flex min-h-11 shrink-0 snap-start items-center gap-1.5 whitespace-nowrap rounded-2xl border px-3.5 text-sm font-extrabold motion-safe:transition-[transform,background-color,box-shadow] motion-safe:active:scale-95 ${
               isSelected
-                ? 'border-shop-ink bg-shop-ink text-white dark:border-sakura-blush dark:bg-sakura-blush dark:text-shop-ink'
-                : 'border-shop-line bg-white text-shop-muted hover:border-shop-rose hover:text-shop-rose dark:border-white/15 dark:bg-sakura-darkcard dark:text-sakura-blush/80'
+                ? 'border-sakura-darkrose/25 bg-gradient-to-r from-shop-rose to-sakura-darkrose text-white shadow-sakura dark:from-sakura-pink dark:to-sakura-light dark:text-sakura-darkbg'
+                : 'border-sakura-pink/45 bg-white/90 text-shop-ink shadow-sakura-sm hover:border-shop-rose hover:text-shop-rose dark:border-sakura-pink/20 dark:bg-sakura-darkcard dark:text-sakura-blush/85'
             }`}
           >
-            {label}
+            <span aria-hidden="true">{emoji}</span>
+            <span>{label}</span>
           </button>
         );
       })}

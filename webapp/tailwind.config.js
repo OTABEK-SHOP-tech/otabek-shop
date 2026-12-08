@@ -6,12 +6,12 @@ export default {
     extend: {
       colors: {
         shop: {
-          paper: '#FAF7F3',
+          paper: '#FFF8F5',
           ink: '#321E29',
-          muted: '#715B66',
-          rose: '#A83459',
-          blush: '#F6E6E9',
-          line: '#E9DDE0',
+          muted: '#735463',
+          rose: '#9F234F',
+          blush: '#FFE5EE',
+          line: '#EFD4DD',
         },
         sakura: {
           blush: '#FFE4EC',
@@ -28,8 +28,8 @@ export default {
         },
       },
       fontFamily: {
-        body: ['DM Sans', 'system-ui', 'sans-serif'],
-        logo: ['Cormorant Garamond', 'Georgia', 'serif'],
+        body: ['Nunito', 'system-ui', 'sans-serif'],
+        logo: ['Pacifico', 'Brush Script MT', 'cursive'],
       },
       boxShadow: {
         'sakura-sm': '0 2px 10px rgba(231, 84, 128, 0.08)',

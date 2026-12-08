@@ -17,6 +17,8 @@ import { formatPrice } from './utils/format';
 
 const catalogPageSize = 100;
 const initialVisibleCount = 12;
+const petalsPreferenceKey = 'moonlight_sakura_petals';
+const reduceMotionQuery = '(prefers-reduced-motion: reduce)';
 const validTabs = new Set<TabType>(['home', 'wishlist', 'bag', 'settings', 'contest', 'reviews', 'admin']);
 
 async function fetchCatalogProducts(): Promise<Product[] | null> {
@@ -41,11 +43,12 @@ async function fetchCatalogProducts(): Promise<Product[] | null> {
   }
 }
 
-function readDisplayPreference(key: string): boolean {
+function readDisplayPreference(key: string, fallback = false): boolean {
   try {
-    return localStorage.getItem(key) === 'true';
+    const value = localStorage.getItem(key);
+    return value === null ? fallback : value === 'true';
   } catch {
-    return false;
+    return fallback;
   }
 }
 
@@ -107,17 +110,27 @@ export const App: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [visibleCount, setVisibleCount] = useState(initialVisibleCount);
-  const [petalsEnabled, setPetalsEnabled] = useState(() => readDisplayPreference('moonlight_petals'));
+  const [petalsEnabled, setPetalsEnabled] = useState(() => readDisplayPreference(petalsPreferenceKey, true));
   const [reducedMotion, setReducedMotion] = useState(() => readDisplayPreference('moonlight_reduce_motion'));
+  const [systemReducedMotion, setSystemReducedMotion] = useState(() => typeof window !== 'undefined' && !!window.matchMedia?.(reduceMotionQuery).matches);
+  const motionReduced = reducedMotion || systemReducedMotion;
   const [loading, setLoading] = useState(true);
   const [catalogError, setCatalogError] = useState(false);
 
   useEffect(() => {
     try {
-      localStorage.setItem('moonlight_petals', String(petalsEnabled));
+      localStorage.setItem(petalsPreferenceKey, String(petalsEnabled));
       localStorage.setItem('moonlight_reduce_motion', String(reducedMotion));
     } catch {}
   }, [petalsEnabled, reducedMotion]);
+
+  useEffect(() => {
+    const preference = window.matchMedia?.(reduceMotionQuery);
+    const update = () => setSystemReducedMotion(preference?.matches ?? false);
+    update();
+    preference?.addEventListener?.('change', update);
+    return () => preference?.removeEventListener?.('change', update);
+  }, []);
 
   const t = translations[lang];
 
@@ -558,13 +571,13 @@ export const App: React.FC = () => {
   const contentWidth = selectedProduct
     ? 'max-w-4xl'
     : currentTab === 'home' || currentTab === 'wishlist'
-      ? 'max-w-5xl'
+      ? 'max-w-4xl'
       : currentTab === 'bag'
         ? 'max-w-2xl'
         : 'max-w-md';
 
   return (
-    <div className={`min-h-screen bg-shop-paper text-shop-ink dark:bg-sakura-darkbg dark:text-sakura-blush ${reducedMotion ? 'motion-reduce' : ''}`}>
+    <div className={`moonlight-surface min-h-screen bg-shop-paper text-shop-ink dark:bg-sakura-darkbg dark:text-sakura-blush ${motionReduced ? 'motion-reduce' : ''}`}>
       {/* Main Top Header */}
       {!selectedProduct && (
         <Header
@@ -573,12 +586,12 @@ export const App: React.FC = () => {
           searchQuery={searchQuery}
           onSearchChange={changeSearch}
           showSearch={currentTab === 'home'}
-          petalsEnabled={petalsEnabled && !reducedMotion}
+          petalsEnabled={petalsEnabled && !motionReduced}
         />
       )}
 
       {/* Main Content Router */}
-      <main className={`mx-auto ${contentWidth}`}>
+      <main key={selectedProduct ? `product-${selectedProduct.id}` : currentTab} className={`moonlight-page mx-auto ${contentWidth}`}>
         {selectedProduct ? (
           <ProductDetailPage
             product={selectedProduct}
@@ -588,6 +601,7 @@ export const App: React.FC = () => {
             onAddToCart={handleAddToCart}
             onBack={closeProduct}
             language={lang}
+            petalEffects={petalsEnabled && !motionReduced}
             categoryName={getCategoryName(selectedProduct.category, lang, categories.find(({ slug }) => slug === selectedProduct.category)?.name)}
             t={t}
           />
@@ -612,6 +626,7 @@ export const App: React.FC = () => {
                 visibleCount={visibleCount}
                 onShowMore={() => setVisibleCount((count) => count + initialVisibleCount)}
                 catalogUnavailable={catalogError && !products.length}
+                reducedMotion={motionReduced}
                 t={t}
                 loading={loading}
               />
@@ -633,6 +648,7 @@ export const App: React.FC = () => {
                 onSelectProduct={openProduct}
                 onExplore={() => changeTab('home')}
                 language={lang}
+                reducedMotion={motionReduced}
                 t={t}
               />
             )}
@@ -649,6 +665,7 @@ export const App: React.FC = () => {
                 }}
                 onContinueShopping={() => changeTab('home')}
                 language={lang}
+                petalEffects={petalsEnabled && !motionReduced}
                 t={t}
                 initData={initData}
               />

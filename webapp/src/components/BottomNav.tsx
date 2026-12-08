@@ -1,12 +1,12 @@
 import React from 'react';
-import { Heart, ShoppingBag, Store, UserRound } from 'lucide-react';
+import { Heart, House, ShoppingBag, UserRound } from 'lucide-react';
 import { haptic } from '../utils/telegram';
 
 const shopTabs = ['home', 'wishlist', 'bag', 'settings'] as const;
 type ShopTab = typeof shopTabs[number];
 export type TabType = ShopTab | 'contest' | 'reviews' | 'admin';
 
-const tabIcons = { home: Store, wishlist: Heart, bag: ShoppingBag, settings: UserRound };
+const tabIcons = { home: House, wishlist: Heart, bag: ShoppingBag, settings: UserRound };
 
 interface BottomNavProps {
   currentTab: TabType;
@@ -32,7 +32,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
   return (
     <nav
       aria-label={navigationLabel}
-      className="fixed inset-x-0 bottom-0 z-40 border-t border-shop-line bg-shop-paper/95 pb-[env(safe-area-inset-bottom,0px)] backdrop-blur-md dark:border-white/10 dark:bg-sakura-darkbg/95"
+      className="fixed inset-x-0 bottom-0 z-40 border-t border-sakura-pink/45 bg-white/95 pb-[env(safe-area-inset-bottom,0px)] shadow-sakura-lg backdrop-blur-md dark:border-sakura-pink/20 dark:bg-sakura-darkcard/95"
     >
       <div className="mx-auto grid h-[63px] max-w-md grid-cols-4 gap-1 px-2">
         {shopTabs.map((tab) => {
@@ -48,14 +48,14 @@ export const BottomNav: React.FC<BottomNavProps> = ({
                 onTabChange(tab);
               }}
               aria-current={isActive ? 'page' : undefined}
-              className={`flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl text-[11px] font-bold leading-tight sm:text-xs ${
+              className={`flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-2xl text-[11px] font-extrabold leading-tight motion-safe:transition-[transform,color] motion-safe:active:scale-90 sm:text-xs ${
                 isActive ? 'text-shop-rose dark:text-sakura-pink' : 'text-shop-muted hover:text-shop-rose dark:text-sakura-blush/75'
               }`}
             >
-              <span className={`relative grid min-h-7 min-w-10 place-items-center rounded-full ${isActive ? 'bg-shop-blush dark:bg-sakura-darkcardsoft' : ''}`}>
-                <Icon className="h-5 w-5" strokeWidth={1.8} aria-hidden="true" />
+              <span className={`relative grid min-h-8 min-w-11 place-items-center rounded-xl motion-safe:transition-[transform,background-color] ${isActive ? 'bg-sakura-blush shadow-sakura-sm motion-safe:-translate-y-0.5 dark:bg-sakura-darkcardsoft' : ''}`}>
+                <Icon className="h-5 w-5" strokeWidth={isActive ? 2.15 : 1.8} aria-hidden="true" />
                 {count > 0 && (
-                  <span className="absolute -right-0.5 -top-0.5 min-w-4 rounded-full bg-shop-rose px-1 text-[10px] leading-4 text-white">
+                  <span key={count} className="absolute -right-0.5 -top-0.5 min-w-4 rounded-full bg-shop-rose px-1 text-[10px] leading-4 text-white shadow-sm motion-safe:animate-scale-in">
                     {count > 99 ? '99+' : count}
                   </span>
                 )}

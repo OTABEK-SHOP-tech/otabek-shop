@@ -6,6 +6,8 @@ import { calculateCargo, formatPrice, getMediaUrl } from '../utils/format';
 import { cargoStages, commerceCopy, getCargoOptions, getCartWeight } from '../utils/commerce';
 import { copyTextToClipboard, getTelegramWebApp, haptic, openTelegramLink, playBoutiqueSound } from '../utils/telegram';
 import { EmptyState } from '../components/EmptyState';
+import { triggerPetalBurst } from '../components/PetalBurst';
+import { SakuraBranchTopRight } from '../components/SakuraBranches';
 
 interface BagPageProps {
   cart: CartSummary | null;
@@ -18,6 +20,7 @@ interface BagPageProps {
   t: Translations;
   initData: string;
   language?: Language;
+  petalEffects?: boolean;
 }
 
 const shopBotUrl = 'https://t.me/moonlight_chinese_bot';
@@ -92,13 +95,18 @@ function OrderReceipt({
   ].filter(Boolean).join('\n');
 
   return (
-    <div className="mx-auto max-w-2xl px-4 pt-5 pb-[calc(var(--shop-nav-height,4rem)+1.5rem)]">
-      <header>
-        <p className="text-sm font-bold text-shop-rose dark:text-sakura-pink">#{order.id}</p>
+    <div className="mx-auto max-w-2xl px-4 pt-5 pb-[calc(var(--shop-nav-height,4rem)+1.5rem)] motion-safe:animate-scale-in">
+      <header className="relative isolate overflow-hidden rounded-3xl border border-sakura-pink/45 bg-gradient-to-br from-sakura-blush to-sakura-cream p-4 shadow-sakura-sm dark:border-sakura-pink/20 dark:from-sakura-darkcardsoft dark:to-sakura-darkcard">
+        <div aria-hidden="true" className="absolute inset-0 -z-10">
+          <SakuraBranchTopRight className="absolute -right-6 -top-7 h-28 w-48 opacity-[0.28] dark:opacity-[0.16]" />
+        </div>
+        <p className="inline-flex items-center gap-1.5 rounded-full bg-white/80 px-2.5 py-1 text-xs font-extrabold text-shop-rose dark:bg-sakura-darkcard dark:text-sakura-pink">
+          <Check className="size-3.5 motion-safe:animate-heart-pop" aria-hidden="true" /> #{order.id}
+        </p>
         <h2 className="mt-1 text-2xl font-extrabold tracking-tight text-shop-ink dark:text-white">{t.orderSuccessTitle}</h2>
       </header>
 
-      <section className="mt-5 rounded-2xl border border-shop-line bg-white p-4 text-shop-ink dark:border-white/10 dark:bg-sakura-darkcard dark:text-white">
+      <section className="mt-4 rounded-3xl border border-sakura-pink/45 bg-white/95 p-4 text-shop-ink shadow-sakura-sm dark:border-sakura-pink/20 dark:bg-sakura-darkcard dark:text-white">
         <div className="flex items-center justify-between gap-2">
           <h3 className="flex items-center gap-2 font-extrabold"><CreditCard className="size-4 text-shop-rose dark:text-sakura-pink" /> {labels.payNow}</h3>
           <strong className="text-right text-lg font-black tabular-nums text-shop-rose dark:text-sakura-pink">{currency}</strong>
@@ -110,7 +118,7 @@ function OrderReceipt({
             <button
               type="button"
               onClick={() => void copy('card', paymentNumber.trim())}
-              className="mt-1 flex min-h-11 w-full items-center justify-between gap-2 rounded-xl bg-shop-paper px-3 font-bold tabular-nums dark:bg-sakura-darkcardsoft"
+              className="mt-1 flex min-h-11 w-full items-center justify-between gap-2 rounded-2xl border border-sakura-pink/40 bg-sakura-cream px-3 font-bold tabular-nums transition hover:bg-sakura-blush/60 motion-safe:active:scale-[0.98] dark:border-sakura-pink/20 dark:bg-sakura-darkcardsoft"
             >
               <span className="break-all">{paymentNumber}</span>
               {copied === 'card' ? <Check className="size-4 shrink-0" aria-label={t.copied} /> : <Copy className="size-4 shrink-0" aria-label={t.copySummary} />}
@@ -130,7 +138,7 @@ function OrderReceipt({
               if (tg?.initData && tg?.close) tg.close();
               else openTelegramLink(shopBotUrl);
             }}
-            className="mt-3 flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-shop-rose px-3 text-sm font-bold text-white"
+            className="mt-3 flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#ac2a5b] to-sakura-darkrose px-3 text-sm font-extrabold text-white shadow-sakura transition duration-200 hover:shadow-sakura-lg motion-safe:active:scale-[0.98]"
           >
             <Camera className="size-5" /> {labels.receipt}
           </button>
@@ -139,15 +147,15 @@ function OrderReceipt({
       </section>
 
       {trackingStatus && (
-        <details className="group mt-4 rounded-2xl border border-shop-line px-4 text-sm dark:border-white/10">
+        <details className="group mt-4 rounded-3xl border border-sakura-pink/45 bg-white/90 px-4 text-sm shadow-sakura-sm dark:border-sakura-pink/20 dark:bg-sakura-darkcard">
           <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between gap-2 font-bold">
             <span className="flex items-center gap-2"><Truck className="size-4 shrink-0 text-shop-rose dark:text-sakura-pink" /> {labels.tracking}</span>
-            <span className="flex items-center gap-1 text-right text-xs opacity-80">{trackingStatus}<ChevronDown className="size-4 shrink-0 group-open:rotate-180" /></span>
+            <span className="flex items-center gap-1 text-right text-xs opacity-80">{trackingStatus}<ChevronDown className="size-4 shrink-0 motion-safe:transition-transform group-open:rotate-180" /></span>
           </summary>
-          <ol className="space-y-2 border-t border-shop-line py-3 dark:border-white/10">
+          <ol className="space-y-2 border-t border-sakura-pink/40 py-3 motion-safe:animate-scale-in dark:border-sakura-pink/20">
             {cargoStages.map((stage, index) => (
               <li key={stage.key} aria-current={index === stageIndex ? 'step' : undefined} className={['flex items-center gap-2', index === stageIndex ? 'font-extrabold' : 'opacity-70'].join(' ')}>
-                <span aria-hidden="true" className={['grid size-5 place-items-center rounded-full text-xs', index <= stageIndex ? 'bg-shop-rose text-white' : 'bg-sakura-blush dark:bg-sakura-darkcardsoft'].join(' ')}>{index + 1}</span>
+                <span aria-hidden="true" className={['grid size-5 place-items-center rounded-full text-xs', index <= stageIndex ? 'bg-shop-rose text-white shadow-sakura-sm' : 'bg-sakura-blush dark:bg-sakura-darkcardsoft'].join(' ')}>{index + 1}</span>
                 {stage[language]}
               </li>
             ))}
@@ -155,11 +163,11 @@ function OrderReceipt({
         </details>
       )}
 
-      <details className="mt-4 rounded-2xl border border-shop-line px-4 dark:border-white/10">
+      <details className="group mt-4 rounded-3xl border border-sakura-pink/45 bg-white/90 px-4 shadow-sakura-sm dark:border-sakura-pink/20 dark:bg-sakura-darkcard">
         <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between text-sm font-bold">
-          {labels.orderDetails} <ChevronDown className="size-4" />
+          {labels.orderDetails} <ChevronDown className="size-4 motion-safe:transition-transform group-open:rotate-180" />
         </summary>
-        <div className="space-y-3 pb-4 text-sm">
+        <div className="space-y-3 pb-4 text-sm motion-safe:animate-scale-in">
           <pre className="whitespace-pre-wrap break-words font-sans leading-relaxed">{summary}</pre>
           <div className="flex flex-wrap gap-2">
             <button type="button" onClick={() => void copy('summary', summary)} className="flex min-h-11 items-center gap-2 rounded-xl border border-shop-line px-3 font-bold dark:border-white/15">
@@ -173,7 +181,7 @@ function OrderReceipt({
         </div>
       </details>
 
-      <button type="button" onClick={onContinueShopping} className="mt-4 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl text-sm font-bold text-shop-rose dark:text-sakura-pink">
+      <button type="button" onClick={onContinueShopping} className="mt-4 flex min-h-11 w-full items-center justify-center gap-2 rounded-2xl bg-sakura-blush/55 text-sm font-bold text-shop-rose transition hover:bg-sakura-blush motion-safe:active:scale-[0.98] dark:bg-sakura-darkcardsoft dark:text-sakura-pink">
         {t.continueShopping} <ArrowRight className="size-4" />
       </button>
     </div>
@@ -181,7 +189,8 @@ function OrderReceipt({
 }
 
 export const BagPage: React.FC<BagPageProps> = ({
-  cart, settings, onUpdateQty, onRemoveItem, onClearCart, onOrderSuccess, onContinueShopping, t, initData, language = 'uz',
+  cart, settings, onUpdateQty, onRemoveItem, onClearCart, onOrderSuccess, onContinueShopping, t, initData,
+  language = 'uz', petalEffects = false,
 }) => {
   const labels = commerceCopy(language);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -338,6 +347,7 @@ export const BagPage: React.FC<BagPageProps> = ({
       }
       const order: Order = await response.json();
       setCompletedOrder(order);
+      if (petalEffects) triggerPetalBurst(0.5, 0.4);
       playBoutiqueSound('success');
       haptic.notification('success');
       onOrderSuccess(order);
@@ -357,7 +367,7 @@ export const BagPage: React.FC<BagPageProps> = ({
 
   if (!hasItems) {
     return (
-      <div className="mx-auto max-w-2xl p-4 pb-28">
+      <div className="mx-auto max-w-2xl p-4 pb-28 motion-safe:animate-scale-in">
         <EmptyState title={t.emptyBag} subtitle={t.emptyBagSubtitle} actionButton={{ text: t.continueShopping, onClick: onContinueShopping }} />
       </div>
     );
@@ -365,27 +375,33 @@ export const BagPage: React.FC<BagPageProps> = ({
 
   return (
     <div className="mx-auto max-w-2xl px-4 pt-4 pb-[calc(var(--shop-nav-height,4rem)+10rem)] text-shop-ink dark:text-sakura-blush">
-      <header className="mb-3 flex items-center justify-between gap-2">
-        <h2 className="text-2xl font-extrabold tracking-tight dark:text-white">{t.bag} <span className="text-base opacity-65">({cart?.total_items ?? 0})</span></h2>
-        <button type="button" onClick={() => void updateCart(onClearCart)} disabled={isSubmitting || isUpdatingCart || isValidatingCoupon} className="min-h-11 rounded-lg px-2 text-right text-sm font-bold text-shop-rose dark:text-sakura-pink">{labels.clear}</button>
+      <header className="relative isolate mb-3 flex items-center justify-between gap-2 overflow-hidden rounded-3xl border border-sakura-pink/50 bg-gradient-to-r from-sakura-blush/90 to-sakura-cream p-3 shadow-sakura-sm motion-safe:animate-scale-in dark:border-sakura-pink/20 dark:from-sakura-darkcardsoft dark:to-sakura-darkcard sm:p-4">
+        <div aria-hidden="true" className="absolute inset-0 -z-10">
+          <SakuraBranchTopRight className="absolute -right-7 -top-8 h-28 w-48 opacity-[0.26] dark:opacity-[0.16]" />
+        </div>
+        <h2 className="flex min-w-0 items-center gap-2 text-2xl font-extrabold tracking-tight dark:text-white">
+          <span className="grid size-10 shrink-0 place-items-center rounded-2xl bg-white/90 text-shop-rose shadow-sakura-sm dark:bg-sakura-darkcard dark:text-sakura-pink"><ShoppingBag className="size-5" aria-hidden="true" /></span>
+          <span>{t.bag} <span className="text-base opacity-75">({cart?.total_items ?? 0})</span></span>
+        </h2>
+        <button type="button" onClick={() => void updateCart(onClearCart)} disabled={isSubmitting || isUpdatingCart || isValidatingCoupon} className="min-h-11 shrink-0 rounded-2xl px-2 text-right text-sm font-bold text-shop-rose transition hover:bg-white/70 motion-safe:active:scale-95 disabled:opacity-60 dark:text-sakura-pink dark:hover:bg-sakura-darkcardsoft">{labels.clear}</button>
       </header>
 
-      <ul className="divide-y divide-shop-line overflow-hidden rounded-2xl border border-shop-line bg-white dark:divide-white/10 dark:border-white/10 dark:bg-sakura-darkcard">
+      <ul className="space-y-2.5">
         {items.map((item) => (
-          <li key={item.id} className="grid grid-cols-[3.75rem_minmax(0,1fr)_auto] items-center gap-2.5 p-3 sm:gap-4">
-            <img src={getMediaUrl(item.product_photo)} alt="" className="aspect-[4/5] w-full self-start rounded-lg bg-shop-paper object-cover dark:bg-sakura-darkcardsoft" />
+          <li key={item.id} className="grid grid-cols-[3.75rem_minmax(0,1fr)_auto] items-center gap-2.5 rounded-3xl border border-sakura-pink/40 bg-white/95 p-3 shadow-sakura-sm motion-safe:animate-scale-in dark:border-sakura-pink/20 dark:bg-sakura-darkcard sm:gap-4">
+            <img src={getMediaUrl(item.product_photo)} alt="" className="aspect-[4/5] w-full self-start rounded-2xl bg-sakura-blush/55 object-cover dark:bg-sakura-darkcardsoft" />
             <div className="min-w-0">
               <h3 className="break-words text-sm font-extrabold leading-snug dark:text-white">{item.product_title}</h3>
               {(item.size || item.color) && <p className="mt-1 break-words text-xs opacity-75">{[item.size, item.color].filter(Boolean).join(' · ')}</p>}
               <p className="mt-1 break-words text-sm font-black tabular-nums text-shop-rose dark:text-sakura-pink">{formatPrice(item.item_total)}</p>
             </div>
-            <div className="flex shrink-0 items-center rounded-xl border border-shop-line dark:border-white/15">
+            <div className="flex shrink-0 items-center rounded-2xl border border-sakura-pink/45 bg-sakura-cream dark:border-sakura-pink/20 dark:bg-sakura-darkcardsoft">
               <button
                 type="button"
                 aria-label={item.qty <= 1 ? labels.remove : labels.removeOne}
                 disabled={isSubmitting || isUpdatingCart || isValidatingCoupon}
                 onClick={() => void updateCart(() => item.qty <= 1 ? onRemoveItem(item.id) : onUpdateQty(item.id, item.qty - 1))}
-                className="grid h-11 w-9 place-items-center rounded-l-xl hover:bg-shop-paper dark:hover:bg-sakura-darkcardsoft sm:size-11"
+                className="grid size-11 place-items-center rounded-2xl transition enabled:hover:bg-sakura-blush/70 motion-safe:enabled:active:scale-90 dark:enabled:hover:bg-sakura-darkcard"
               >
                 {item.qty <= 1 ? <Trash2 className="size-4 text-shop-rose dark:text-sakura-pink" /> : <Minus className="size-4" />}
               </button>
@@ -395,7 +411,7 @@ export const BagPage: React.FC<BagPageProps> = ({
                 aria-label={labels.addOne}
                 disabled={isSubmitting || isUpdatingCart || isValidatingCoupon}
                 onClick={() => void updateCart(() => onUpdateQty(item.id, item.qty + 1))}
-                className="grid h-11 w-9 place-items-center rounded-r-xl hover:bg-shop-paper dark:hover:bg-sakura-darkcardsoft sm:size-11"
+                className="grid size-11 place-items-center rounded-2xl transition enabled:hover:bg-sakura-blush/70 motion-safe:enabled:active:scale-90 dark:enabled:hover:bg-sakura-darkcard"
               >
                 <Plus className="size-4" />
               </button>
@@ -407,16 +423,16 @@ export const BagPage: React.FC<BagPageProps> = ({
       <details
         open={discountsOpen}
         onToggle={(event) => setDiscountsOpen(event.currentTarget.open)}
-        className="group mt-4 rounded-2xl border border-shop-line bg-white px-3.5 dark:border-white/10 dark:bg-sakura-darkcard"
+        className="group mt-4 rounded-3xl border border-sakura-pink/45 bg-gradient-to-br from-sakura-blush/70 via-sakura-cream to-white px-3.5 shadow-sakura-sm dark:border-sakura-pink/20 dark:from-sakura-darkcardsoft dark:via-sakura-darkcard dark:to-sakura-darkcard"
       >
         <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between gap-2 text-sm font-extrabold">
           <span className="flex items-center gap-2"><Ticket className="size-4 text-shop-rose dark:text-sakura-pink" />{labels.discounts}</span>
           <span className="flex items-center gap-2 text-xs text-shop-rose dark:text-sakura-pink">
             {couponDiscount + cashbackDiscount > 0 && '−' + formatPrice(couponDiscount + cashbackDiscount)}
-            <ChevronDown className="size-4 transition-transform group-open:rotate-180" />
+            <ChevronDown className="size-4 motion-safe:transition-transform group-open:rotate-180" />
           </span>
         </summary>
-        <div className="space-y-3 border-t border-shop-line py-3 text-sm dark:border-white/10">
+        <div className="space-y-3 border-t border-sakura-pink/45 py-3 text-sm motion-safe:animate-scale-in dark:border-sakura-pink/20">
           {availableCoupons.length > 0 && (
             <div className="flex flex-wrap gap-2" aria-label={labels.coupon}>
               {availableCoupons.map((coupon) => (
@@ -434,10 +450,10 @@ export const BagPage: React.FC<BagPageProps> = ({
                     haptic.selection();
                   }}
                   className={[
-                    'min-h-11 break-all rounded-xl border px-3 text-xs font-bold',
+                    'min-h-11 break-all rounded-2xl border px-3 text-xs font-bold transition motion-safe:enabled:active:scale-95',
                     selectedCoupon?.id === coupon.id
-                      ? 'border-shop-rose bg-shop-rose text-white'
-                      : 'border-shop-line bg-shop-paper dark:border-white/15 dark:bg-sakura-darkcardsoft',
+                      ? 'border-sakura-darkrose/20 bg-gradient-to-br from-[#ac2a5b] to-sakura-darkrose text-white shadow-sakura-sm'
+                      : 'border-sakura-pink/50 bg-white/90 dark:border-sakura-pink/20 dark:bg-sakura-darkcardsoft',
                   ].join(' ')}
                 >
                   {coupon.code} · −{coupon.discount_percent}%
@@ -466,7 +482,7 @@ export const BagPage: React.FC<BagPageProps> = ({
               {activeCouponCode ? (
                 <button type="button" disabled={isSubmitting} onClick={clearCoupon} className="min-h-11 rounded-xl border border-shop-line px-3 font-bold dark:border-white/15">{t.cancel}</button>
               ) : (
-                <button type="button" onClick={() => void validateCoupon()} disabled={!manualCouponCode.trim() || isValidatingCoupon || isSubmitting || isUpdatingCart} className="min-h-11 rounded-xl bg-shop-rose px-3 font-bold text-white disabled:opacity-55">
+                <button type="button" onClick={() => void validateCoupon()} disabled={!manualCouponCode.trim() || isValidatingCoupon || isSubmitting || isUpdatingCart} className="min-h-11 rounded-2xl bg-gradient-to-r from-[#ac2a5b] to-sakura-darkrose px-3 font-bold text-white shadow-sakura-sm transition motion-safe:enabled:active:scale-95 disabled:opacity-55">
                   {isValidatingCoupon ? '…' : labels.apply}
                 </button>
               )}
@@ -504,7 +520,7 @@ export const BagPage: React.FC<BagPageProps> = ({
         </div>
       </details>
 
-      <section className="mt-4 rounded-2xl border border-shop-line bg-white p-3.5 text-sm dark:border-white/10 dark:bg-sakura-darkcard">
+      <section className="mt-4 rounded-3xl border border-sakura-pink/45 bg-white/95 p-3.5 text-sm shadow-sakura-sm dark:border-sakura-pink/20 dark:bg-sakura-darkcard">
         <dl className="space-y-2.5">
           <div className="flex justify-between gap-2">
             <dt>{labels.subtotal}</dt><dd className="font-bold tabular-nums">{formatPrice(rawSubtotal)}</dd>
@@ -512,7 +528,7 @@ export const BagPage: React.FC<BagPageProps> = ({
           {couponDiscount > 0 && <div className="flex justify-between gap-2"><dt>{labels.coupon}</dt><dd className="font-bold tabular-nums">−{formatPrice(couponDiscount)}</dd></div>}
           {cashbackDiscount > 0 && <div className="flex justify-between gap-2"><dt>{labels.cashback}</dt><dd className="font-bold tabular-nums">−{formatPrice(cashbackDiscount)}</dd></div>}
         </dl>
-        <div className="mt-3 border-t border-shop-line pt-3 dark:border-white/10">
+        <div className="mt-3 rounded-2xl border border-sakura-pink/40 bg-sakura-cream p-3 dark:border-sakura-pink/20 dark:bg-sakura-darkcardsoft">
           <h3 className="flex items-center gap-2 font-extrabold"><Truck className="size-4 text-shop-rose dark:text-sakura-pink" /> {labels.shipping}</h3>
           {cartWeight ? (
             <div className="mt-2">
@@ -531,21 +547,21 @@ export const BagPage: React.FC<BagPageProps> = ({
         </div>
       </section>
 
-      <section className="fixed inset-x-0 bottom-[var(--shop-nav-height,4rem)] z-30 border-t border-shop-line bg-shop-paper/95 backdrop-blur dark:border-white/10 dark:bg-sakura-darkbg/95">
+      <section className="fixed inset-x-0 bottom-[var(--shop-nav-height,4rem)] z-30 border-t border-sakura-pink/50 bg-sakura-cream/95 shadow-[0_-4px_24px_rgba(231,84,128,0.12)] backdrop-blur-md dark:border-sakura-pink/20 dark:bg-sakura-darkbg/95">
         <div className="mx-auto max-w-2xl px-4 py-2.5">
           {orderError && <p role="alert" className="mb-2 text-sm font-semibold text-rose-700 dark:text-rose-300">{orderError}</p>}
           {awaitingCoupon && !isValidatingCoupon && <p role="status" className="mb-2 text-xs font-semibold text-shop-rose dark:text-sakura-pink">{labels.couponPending}</p>}
           <div className="flex items-center justify-between gap-2">
             <div>
               <p className="text-xs font-bold opacity-80">{labels.payNow}</p>
-              <strong className="block text-lg font-black tabular-nums text-shop-rose dark:text-sakura-pink" aria-live="polite">{formatPrice(payable)}</strong>
+              <strong className="block text-xl font-black tabular-nums text-shop-rose dark:text-sakura-pink" aria-live="polite">{formatPrice(payable)}</strong>
             </div>
             {!nativeCheckout && (
               <button
                 type="button"
                 onClick={() => void checkout()}
                 disabled={isSubmitting || awaitingCoupon || isValidatingCoupon || isUpdatingCart}
-                className="flex min-h-12 items-center justify-center gap-2 rounded-xl bg-shop-rose px-3 py-2 text-center text-sm font-extrabold leading-tight text-white disabled:opacity-55"
+                className="flex min-h-12 items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#ac2a5b] to-sakura-darkrose px-3 py-2 text-center text-sm font-extrabold leading-tight text-white shadow-sakura transition duration-200 enabled:hover:shadow-sakura-lg motion-safe:enabled:active:scale-[0.98] disabled:opacity-55"
               >
                 <ShoppingBag className="size-[18px] shrink-0" /> {isSubmitting ? labels.submitting : initData ? labels.checkout : labels.telegram}
               </button>

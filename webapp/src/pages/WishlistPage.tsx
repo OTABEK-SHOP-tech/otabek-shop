@@ -1,4 +1,5 @@
 import React from 'react';
+import { Heart } from 'lucide-react';
 import { Product } from '../types';
 import { ProductCard } from '../components/ProductCard';
 import { EmptyState } from '../components/EmptyState';
@@ -13,6 +14,7 @@ interface WishlistPageProps {
   onExplore: () => void;
   language: Language;
   t: Translations;
+  reducedMotion?: boolean;
 }
 
 export const WishlistPage: React.FC<WishlistPageProps> = ({
@@ -23,6 +25,7 @@ export const WishlistPage: React.FC<WishlistPageProps> = ({
   onExplore,
   language,
   t,
+  reducedMotion = false,
 }) => {
   const wishlistedProducts = products.filter((p) => wishlistIds.includes(p.id));
 
@@ -42,12 +45,14 @@ export const WishlistPage: React.FC<WishlistPageProps> = ({
   return (
     <div className="px-4 pb-[calc(var(--shop-nav-height)+24px)] sm:px-6">
       <div className="flex items-center justify-between py-4">
-        <h2 className="font-logo text-3xl font-bold text-shop-ink dark:text-sakura-blush">{t.wishlist}</h2>
-        <span className="text-sm font-bold text-shop-muted dark:text-sakura-blush/70">{wishlistedProducts.length.toLocaleString(language)}</span>
+        <h2 className="flex items-center gap-2 text-xl font-black text-shop-ink dark:text-sakura-blush sm:text-2xl">
+          <Heart className="h-5 w-5 text-shop-rose dark:text-sakura-pink" aria-hidden="true" /> {t.wishlist}
+        </h2>
+        <span className="rounded-full border border-sakura-pink/35 bg-sakura-blush/75 px-2.5 py-0.5 text-xs font-extrabold tabular-nums text-shop-rose dark:border-sakura-pink/20 dark:bg-sakura-darkcardsoft dark:text-sakura-pink">{wishlistedProducts.length.toLocaleString(language)}</span>
       </div>
 
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4">
-        {wishlistedProducts.map((p) => (
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4">
+        {wishlistedProducts.map((p, index) => (
           <ProductCard
             key={p.id}
             product={p}
@@ -59,6 +64,8 @@ export const WishlistPage: React.FC<WishlistPageProps> = ({
             hitLabel={t.hitBadge}
             wishlistLabel={t.wishlist}
             categoryLabel={getCategoryName(p.category, language)}
+            index={index}
+            reducedMotion={reducedMotion}
           />
         ))}
       </div>

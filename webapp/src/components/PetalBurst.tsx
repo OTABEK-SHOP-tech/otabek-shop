@@ -4,8 +4,8 @@ export const triggerPetalBurst = (originX: number = 0.5, originY: number = 0.5) 
   // Sakura petal colors: pinks, blush, white
   const colors = ['#FFB7C5', '#FFD1DC', '#FFE4EC', '#FFF0F5', '#E75480'];
 
-  // Check prefers-reduced-motion
-  if (typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  if (typeof window === 'undefined' || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ||
+      document.querySelector('.moonlight-surface.motion-reduce')) {
     return;
   }
 

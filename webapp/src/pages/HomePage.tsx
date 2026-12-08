@@ -1,5 +1,5 @@
 import React, { useId } from 'react';
-import { ArrowUpRight, Gift, MessageCircle } from 'lucide-react';
+import { ArrowUpRight, Flower2, Gift, MessageCircle } from 'lucide-react';
 import { Product, Category } from '../types';
 import { CategoryChips } from '../components/CategoryChips';
 import { HeroProduct } from '../components/HeroProduct';
@@ -32,6 +32,7 @@ interface HomePageProps {
   catalogUnavailable: boolean;
   visibleCount: number;
   onShowMore: () => void;
+  reducedMotion?: boolean;
 }
 
 interface CatalogGridProps {
@@ -43,16 +44,17 @@ interface CatalogGridProps {
   t: Translations;
   visibleCount: number;
   onShowMore: () => void;
+  reducedMotion: boolean;
 }
 
 function CatalogGrid({
-  products, wishlistIds, onToggleWishlist, onSelectProduct, getCategoryLabel, t, visibleCount, onShowMore,
+  products, wishlistIds, onToggleWishlist, onSelectProduct, getCategoryLabel, t, visibleCount, onShowMore, reducedMotion,
 }: CatalogGridProps) {
   const gridId = useId();
 
   return (
     <>
-      <div id={gridId} className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4">
+      <div id={gridId} className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4">
         {products.slice(0, visibleCount).map((product, index) => (
           <ProductCard
             key={product.id}
@@ -66,6 +68,8 @@ function CatalogGrid({
             wishlistLabel={t.wishlist}
             categoryLabel={getCategoryLabel(product.category)}
             priority={index < 2}
+            index={index}
+            reducedMotion={reducedMotion}
           />
         ))}
       </div>
@@ -74,7 +78,7 @@ function CatalogGrid({
           type="button"
           aria-controls={gridId}
           onClick={onShowMore}
-          className="mx-auto mt-4 flex min-h-11 items-center rounded-full border border-shop-line bg-white px-6 text-sm font-bold text-shop-rose hover:border-shop-rose dark:border-white/15 dark:bg-sakura-darkcard dark:text-sakura-pink"
+          className="mx-auto mt-5 flex min-h-11 items-center rounded-full border border-sakura-pink/60 bg-white/95 px-6 text-sm font-extrabold text-shop-rose shadow-sakura-sm hover:border-shop-rose motion-safe:transition-transform motion-safe:active:scale-95 dark:border-sakura-pink/25 dark:bg-sakura-darkcard dark:text-sakura-pink"
         >
           {t.showMore}
         </button>
@@ -107,6 +111,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   catalogUnavailable,
   visibleCount,
   onShowMore,
+  reducedMotion = false,
 }) => {
   const categoryNames = new Map(categories.map(({ slug, name }) => [slug, name]));
   const getCategoryLabel = (slug: string) => getCategoryName(slug, language, categoryNames.get(slug));
@@ -153,24 +158,25 @@ export const HomePage: React.FC<HomePageProps> = ({
 
         <section aria-busy={loading} aria-labelledby="catalog-title">
           <div className="mb-3 mt-3 flex items-center justify-between gap-3">
-            <h2 id="catalog-title" className="font-logo text-[2rem] font-bold leading-none text-shop-ink dark:text-sakura-blush sm:text-4xl">
-              {title}
+            <h2 id="catalog-title" className="flex min-w-0 items-center gap-2 text-xl font-black leading-tight text-shop-ink dark:text-sakura-blush sm:text-2xl">
+              <Flower2 className="h-5 w-5 shrink-0 text-shop-rose dark:text-sakura-pink" aria-hidden="true" />
+              <span>{title}</span>
             </h2>
             {!loading && !catalogUnavailable && (
-              <span className="shrink-0 text-sm font-semibold text-shop-muted dark:text-sakura-blush/70" aria-live="polite">
+              <span className="shrink-0 rounded-full border border-sakura-pink/35 bg-sakura-blush/75 px-2.5 py-0.5 text-xs font-extrabold tabular-nums text-shop-rose dark:border-sakura-pink/20 dark:bg-sakura-darkcardsoft dark:text-sakura-pink" aria-live="polite">
                 {filteredProducts.length.toLocaleString(language)}
               </span>
             )}
           </div>
 
           {loading ? (
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4" aria-hidden="true">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4" aria-hidden="true">
               {[0, 1, 2, 3].map((index) => (
-                <div key={index} className="overflow-hidden rounded-[18px] border border-shop-line bg-white motion-safe:animate-pulse dark:border-white/10 dark:bg-sakura-darkcard">
-                  <div className="aspect-[4/5] bg-shop-blush dark:bg-sakura-darkcardsoft" />
-                  <div className="space-y-2 px-3 py-4">
-                    <div className="h-3 w-2/3 rounded bg-shop-blush dark:bg-sakura-darkcardsoft" />
-                    <div className="h-3 w-1/2 rounded bg-shop-blush dark:bg-sakura-darkcardsoft" />
+                <div key={index} className="rounded-3xl border border-sakura-pink/35 bg-white/90 p-2 shadow-sakura-sm motion-safe:animate-pulse dark:border-sakura-pink/15 dark:bg-sakura-darkcard sm:p-2.5">
+                  <div className="aspect-[4/5] rounded-2xl bg-sakura-blush/65 dark:bg-sakura-darkcardsoft" />
+                  <div className="space-y-2 px-1 py-4">
+                    <div className="h-3 w-2/3 rounded bg-sakura-blush/80 dark:bg-sakura-darkcardsoft" />
+                    <div className="h-3 w-1/2 rounded bg-sakura-blush/80 dark:bg-sakura-darkcardsoft" />
                   </div>
                 </div>
               ))}
@@ -202,6 +208,7 @@ export const HomePage: React.FC<HomePageProps> = ({
               t={t}
               visibleCount={visibleCount}
               onShowMore={onShowMore}
+              reducedMotion={reducedMotion}
             />
           )}
         </section>
@@ -216,6 +223,7 @@ export const HomePage: React.FC<HomePageProps> = ({
               onSelect={onSelectProduct}
               getCategoryLabel={getCategoryLabel}
               t={t}
+              reducedMotion={reducedMotion}
             />
             <Carousel
               title={t.hitProducts}
@@ -225,12 +233,14 @@ export const HomePage: React.FC<HomePageProps> = ({
               onSelect={onSelectProduct}
               getCategoryLabel={getCategoryLabel}
               t={t}
+              reducedMotion={reducedMotion}
+              popular
             />
             <div className="mt-7 grid grid-cols-2 gap-2.5 sm:gap-4">
               <button
                 type="button"
                 onClick={onOpenContest}
-                className="flex min-h-12 items-center gap-2 rounded-xl border border-shop-line bg-white px-2.5 text-left text-sm font-bold text-shop-ink hover:border-shop-rose dark:border-white/15 dark:bg-sakura-darkcard dark:text-sakura-blush sm:px-3.5"
+                className="flex min-h-12 items-center gap-2 rounded-2xl border border-sakura-pink/45 bg-gradient-to-br from-sakura-blush/70 to-white px-2.5 text-left text-sm font-extrabold text-shop-ink shadow-sakura-sm hover:border-shop-rose motion-safe:transition-transform motion-safe:active:scale-[0.98] dark:border-sakura-pink/20 dark:from-sakura-darkcardsoft dark:to-sakura-darkcard dark:text-sakura-blush sm:px-3.5"
               >
                 <Gift className="h-4 w-4 shrink-0 text-shop-rose dark:text-sakura-pink" aria-hidden="true" />
                 {t.contest}
@@ -239,7 +249,7 @@ export const HomePage: React.FC<HomePageProps> = ({
               <button
                 type="button"
                 onClick={onOpenReviews}
-                className="flex min-h-12 items-center gap-2 rounded-xl border border-shop-line bg-white px-2.5 text-left text-sm font-bold text-shop-ink hover:border-shop-rose dark:border-white/15 dark:bg-sakura-darkcard dark:text-sakura-blush sm:px-3.5"
+                className="flex min-h-12 items-center gap-2 rounded-2xl border border-sakura-pink/45 bg-gradient-to-br from-sakura-blush/70 to-white px-2.5 text-left text-sm font-extrabold text-shop-ink shadow-sakura-sm hover:border-shop-rose motion-safe:transition-transform motion-safe:active:scale-[0.98] dark:border-sakura-pink/20 dark:from-sakura-darkcardsoft dark:to-sakura-darkcard dark:text-sakura-blush sm:px-3.5"
               >
                 <MessageCircle className="h-4 w-4 shrink-0 text-shop-rose dark:text-sakura-pink" aria-hidden="true" />
                 {t.reviews}
